@@ -10,6 +10,8 @@ const sync = require('./src/sync');
 const telegram = require('./src/telegram');
 const yc = require('./src/yclients');
 const people = require('./src/people');
+const { yandexClientIds } = require('./src/booking-source');
+const { sourceCoverage } = require('./src/source-sync');
 const ai = require('./src/ai');
 const vitrina = require('./src/vitrina');
 const salon = require('./src/salon');
@@ -971,6 +973,7 @@ app.get('/api/client-search', (req, res) => {
 
 // Общий запрос выборки клиентов по фильтрам — используется и в /api/segments, и при создании списков
 function querySegment(f = {}) {
+  const yandexIds = f.source === 'yandex_maps' ? yandexClientIds(db) : null;
   const service = (f.service || '').toLowerCase().trim();
   // Группа услуг из прайс-листа YClients («Маникюр/Педикюр», «Общие массажи» и т.п.).
   // Категория лежит готовой в visits.service_category — денормализация из services.
@@ -985,9 +988,10 @@ function querySegment(f = {}) {
   // поэтому при чистом товарном запросе порог визитов опускаем до нуля.
   const hasVisitFilter = !!(service || category || (f.staff || '').trim() || (f.from || '').trim() || (f.to || '').trim());
   const wantsGoods = !!good;
-  const minVisits = Number(f.min_visits) > 0
+  const requestedMin = f.min_visits !== undefined && f.min_visits !== '' && Number(f.min_visits) >= 0
     ? Number(f.min_visits)
-    : (wantsGoods && !hasVisitFilter ? 0 : 1);
+    : ((wantsGoods || yandexIds) && !hasVisitFilter ? 0 : 1);
+  const minVisits = Math.max(hasVisitFilter ? 1 : 0, requestedMin);
   // Диапазон «сколько человек потратил всего» — как фильтр по пробегу у авто.
   // Считается по ПОЛНОЙ сумме человека (все карточки, все филиалы), а не по сумме
   // попавших в выборку визитов: иначе «клиенты от 300 тыс.» отсекались бы фильтром услуги.
@@ -1055,7 +1059,7 @@ function querySegment(f = {}) {
            ROUND(SUM(v.cost)) AS match_spent,
            GROUP_CONCAT(DISTINCT v.staff) AS masters
     FROM clients c LEFT JOIN visits v ON v.client_id = c.id AND ${vConds.join(' AND ')}
-    WHERE ${conds.join(' AND ')}
+    WHERE ${conds.length ? conds.join(' AND ') : '1=1'}
     GROUP BY c.id
     LIMIT 20000`;
   // порядок параметров: подзапросы SELECT → условия ON → условия WHERE
@@ -1069,6 +1073,7 @@ function querySegment(f = {}) {
     : null;
   const merged = [];
   for (const cards of people.groupByPerson(rows)) {
+    if (yandexIds && !cards.some(c => yandexIds.has(c.id))) continue;
     if (isNew && cards.some(c => handled.has(c.id))) continue;
     const base = { ...cards[0] };
     base.lists = listsByPerson.get(people.personKey(cards[0])) || [];
@@ -1112,6 +1117,8 @@ app.get('/api/segments', (req, res) => {
     clients,
   });
 });
+
+app.get('/api/record-sources/status', (req, res) => res.json(sourceCoverage()));
 
 // --- Списки-кампании обзвона -------------------------------------------------
 
@@ -1944,14 +1951,16 @@ app.post('/api/clients/:id/dnc', (req, res) => {
 app.get('/api/clients', (req, res) => {
   const q = `%${(req.query.q || '').toLowerCase()}%`;
   const branch = (req.query.branch || '').trim();
+  const ids = req.query.source === 'yandex_maps' ? [...yandexClientIds(db)] : null;
   const rows = db.prepare(`
     SELECT id, name, phone, branch, last_visit, visits_count, spent, avg_interval_days,
            predicted_next, favorite_staff, favorite_service, comment, COALESCE(do_not_call,0) AS do_not_call
     FROM clients
     WHERE (lower_u(name) LIKE ? OR phone LIKE ?) ${branch ? 'AND branch = ?' : ''}
+      ${ids ? 'AND id IN (SELECT value FROM json_each(?))' : ''}
     ORDER BY last_visit DESC
     LIMIT 500
-  `).all(...(branch ? [q, q, branch] : [q, q]));
+  `).all(q, q, ...(branch ? [branch] : []), ...(ids ? [JSON.stringify(ids)] : []));
   res.json(rows);
 });
 

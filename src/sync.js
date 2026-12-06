@@ -4,6 +4,7 @@ const { db } = require('./db');
 const yc = require('./yclients');
 const rules = require('./rules');
 const people = require('./people');
+const { recordSource } = require('./booking-source');
 
 const DAY = 86400000;
 const BIRTHDAY_COLOR = '9c27b0';   // цвет записей-напоминаний о ДР в журнале YClients
@@ -69,6 +70,7 @@ function normalizeRecord(r) {
     // id мастера и длительность — для раздела «Салон» (загрузка мастеров, доход услуги в час)
     staff_id: Number(r.staff_id || (r.staff && r.staff.id)) || null,
     duration_min: durationMin,
+    record_from: recordSource(r),
   };
 }
 
@@ -177,8 +179,8 @@ const upsertClient = db.prepare(`
     birth_date=COALESCE(excluded.birth_date, clients.birth_date)
 `);
 const upsertVisitStmt = db.prepare(`
-  INSERT INTO visits (yclients_record_id, client_id, company_id, branch, date, service, staff, cost, status, service_category, booked_at, comment, kind, staff_id, duration_min)
-  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  INSERT INTO visits (yclients_record_id, client_id, company_id, branch, date, service, staff, cost, status, service_category, booked_at, comment, kind, staff_id, duration_min, record_from)
+  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
   ON CONFLICT(yclients_record_id) DO UPDATE SET
     client_id=excluded.client_id, company_id=excluded.company_id, branch=excluded.branch,
     date=excluded.date, service=excluded.service, staff=excluded.staff, cost=excluded.cost,
@@ -188,14 +190,15 @@ const upsertVisitStmt = db.prepare(`
     comment=COALESCE(excluded.comment, visits.comment), kind=COALESCE(excluded.kind, visits.kind),
     -- так же с мастером и длительностью: пустое не затирает уже известное
     staff_id=COALESCE(excluded.staff_id, visits.staff_id),
-    duration_min=COALESCE(excluded.duration_min, visits.duration_min)
+    duration_min=COALESCE(excluded.duration_min, visits.duration_min),
+    record_from=COALESCE(excluded.record_from, visits.record_from)
 `);
 // Обёртка: категорию услуги считаем сами по прайс-листу, вызывающим об этом знать не нужно.
 const upsertVisit = {
   run(recId, clientId, cid, branch, date, service, staff, cost, status, bookedAt = null, comment = null, kind = null,
-      staffId = null, durationMin = null) {
+      staffId = null, durationMin = null, recordFrom = null) {
     return upsertVisitStmt.run(recId, clientId, cid, branch, date, service, staff, cost, status,
-      categoriesOf(service), bookedAt, comment, kind, staffId, durationMin);
+      categoriesOf(service), bookedAt, comment, kind, staffId, durationMin, recordFrom);
   },
 };
 
@@ -302,7 +305,7 @@ function syncBranch(clients, records, company, now) {
       c.birth_date ? normBirthDate(c.birth_date) : null, now);
     const local = getClientLocalId.get(c.id);
     for (const v of visits) {
-      upsertVisit.run(v.yclients_record_id, local.id, cid, company.name, v.date, v.service, v.staff, v.cost, v.status, v.booked_at, v.comment, v.kind, v.staff_id, v.duration_min);
+      upsertVisit.run(v.yclients_record_id, local.id, cid, company.name, v.date, v.service, v.staff, v.cost, v.status, v.booked_at, v.comment, v.kind, v.staff_id, v.duration_min, v.record_from);
       visitsN++;
     }
     for (const g of goodsByClient.get(c.id) || []) {
@@ -343,7 +346,7 @@ async function importRecord(cid, branch, recordId) {
   const local = getClientLocalId.get(v.client_id);
   if (!local) return { skipped: 'client_not_in_db' };
   upsertVisit.run(v.yclients_record_id, local.id, Number(cid) || null, branch || null,
-    v.date, v.service, v.staff, v.cost, v.status, v.booked_at, v.comment, v.kind, v.staff_id, v.duration_min);
+    v.date, v.service, v.staff, v.cost, v.status, v.booked_at, v.comment, v.kind, v.staff_id, v.duration_min, v.record_from);
   // пересчитываем агрегаты клиента по локальным визитам (новая запись — будущая,
   // на статистику завершённых не влияет, но держим строку клиента консистентной)
   recomputeClient(local.id, iso(Date.now()));
@@ -417,7 +420,7 @@ async function syncUpcoming(opts = {}) {
       if (!v.client_id) continue;                      // блокировка времени без клиента
       const local = getClientLocalId.get(v.client_id);
       if (!local) { unknown++; continue; }             // новый клиент — приедет полным синком
-      upsertVisit.run(v.yclients_record_id, local.id, cid, name, v.date, v.service, v.staff, v.cost, v.status, v.booked_at, v.comment, v.kind, v.staff_id, v.duration_min);
+      upsertVisit.run(v.yclients_record_id, local.id, cid, name, v.date, v.service, v.staff, v.cost, v.status, v.booked_at, v.comment, v.kind, v.staff_id, v.duration_min, v.record_from);
       visits++;
     }
     cancelled += reconcileFuture(records, { id: comp.id, name }, iso(end));

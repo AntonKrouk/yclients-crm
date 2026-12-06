@@ -22,6 +22,7 @@ db.exec('PRAGMA busy_timeout = 5000');
 // ТОЛЬКО латиницу, кириллица остаётся как есть → поиск по «Алексей» не находил «Смирнов Алексей».
 // JS toLowerCase() корректно фолдит кириллицу. Используем lower_u() во всех поисковых LIKE.
 db.function('lower_u', (s) => (s == null ? null : String(s).toLowerCase()));
+db.function('is_yandex_maps', s => require('./booking-source').isYandexMaps(s) ? 1 : 0);
 
 db.exec(`
   PRAGMA journal_mode = WAL;
@@ -314,6 +315,8 @@ ensureColumn('visits', 'kind', 'TEXT');
 // появления колонок, поля пустые, пока их не перечитает ночной синк (он берёт 12 месяцев).
 ensureColumn('visits', 'staff_id', 'INTEGER');
 ensureColumn('visits', 'duration_min', 'INTEGER');
+// Источник записи из YClients. NULL означает, что старую запись ещё не перечитали.
+ensureColumn('visits', 'record_from', 'TEXT');
 // «Ходит, но не платит» — вычисляется каждым синком (sync.recomputeFreeClients), такие люди
 // в автоматический обзвон не попадают.
 ensureColumn('clients', 'free_client', 'INTEGER DEFAULT 0');

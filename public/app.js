@@ -1496,8 +1496,12 @@ async function addToTasks(id,btn){
 // --- КЛИЕНТЫ ---
 let searchTimer;
 $('#clientSearch').oninput = e=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadClients(e.target.value),250);};
+$('#clientSource').onchange=()=>loadClients($('#clientSearch').value);
+let clientReq=0;
 async function loadClients(q=''){
-  const rows = await api(bp('/api/clients?q='+encodeURIComponent(q)));
+  const myReq=++clientReq;
+  const rows = await api(bp('/api/clients?q='+encodeURIComponent(q)+'&source='+encodeURIComponent($('#clientSource').value)));
+  if(myReq!==clientReq)return;
   const tb=$('#clientTable tbody');
   tb.innerHTML = rows.map(c=>`
     <tr class="crow" onclick="openClient(${c.id})">
@@ -2420,6 +2424,7 @@ async function syncComments(){
 let segPresetNew=false;
 function currentFilter(){
   const f={};
+  const source=$('#segSource').value; if(source)f.source=source;
   if(segPresetNew) f.preset='new';
   const cat=$('#segCategory').value.trim(); if(cat)f.category=cat;
   const service=$('#segService').value.trim(); if(service)f.service=service;
@@ -2427,7 +2432,7 @@ function currentFilter(){
   const staff=$('#segStaff').value.trim(); if(staff)f.staff=staff;
   const from=$('#segFrom').value; if(from)f.from=from;
   const to=$('#segTo').value; if(to)f.to=to;
-  const mv=$('#segMinVisits').value; if(mv&&mv!=='1')f.min_visits=mv;
+  const mv=$('#segMinVisits').value; if(mv&&(mv!=='1'||source))f.min_visits=mv;
   const sf=$('#segSpentFrom').value; if(sf&&Number(sf)>0)f.spent_from=sf;
   const st=$('#segSpentTo').value; if(st&&Number(st)>0)f.spent_to=st;
   const cm=$('#segComment').value.trim(); if(cm)f.comment=cm;
@@ -2441,6 +2446,7 @@ function currentFilter(){
 function filterLabel(f){
   if(f.preset==='new') return 'NEW — первички (NPS)';
   const parts=[];
+  if(f.source==='yandex_maps')parts.push('яндекс.карты');
   if(f.category)parts.push('группа «'+f.category+'»');
   if(f.service)parts.push('«'+f.service+'»');
   if(f.good)parts.push('товар «'+f.good+'»');
@@ -2465,6 +2471,7 @@ async function runSegment(){
   if(myReq!==segReq) return; // пришёл устаревший ответ — игнорируем
   b.textContent='Показать';b.disabled=false;
   segResults=r.clients;
+  loadSourceCoverage();
   segExcluded.clear();               // новая выборка — вычеркнутые строки сбрасываем
   renderSegSummary();
   const tb=$('#segTable tbody');
@@ -2486,6 +2493,14 @@ async function runSegment(){
         onclick="event.stopPropagation();segExclude(${c.id})">✕</button></td>
     </tr>`;
   }).join('') || '<tr><td colspan="11" class="empty">Ничего не найдено под эти условия</td></tr>';
+}
+async function loadSourceCoverage(){
+  try{
+    const s=await api('/api/record-sources/status');
+    $('#sourceCoverage').textContent = `Источники записей: ${s.known.toLocaleString('ru-RU')} из ${s.total.toLocaleString('ru-RU')}`
+      +(s.unknown ? ` · у ${s.unknown.toLocaleString('ru-RU')} источник пока неизвестен` : '')
+      +($('#segSource').value ? '. Учитываем хотя бы одну запись за всю историю, включая отмены и неявки.' : '');
+  }catch{ $('#sourceCoverage').textContent=''; }
 }
 // Вычеркнуть человека из выборки перед созданием списка: фильтр может зацепить лишнего,
 // а переписывать условия ради одного клиента долго. В список такие строки не попадут.
@@ -2592,9 +2607,15 @@ let segTimer;
 const segAuto=()=>{clearTimeout(segTimer);segTimer=setTimeout(runSegment,350);};
 ['segStaff','segFrom','segTo','segMinVisits','segSpentFrom','segSpentTo','segDiscountFrom','segComment','segGood'].forEach(id=>$('#'+id).addEventListener('input',segAuto));
 ['segFrom','segTo','segDnc','segDeposit','segDiscount','segService','segGood'].forEach(id=>$('#'+id).addEventListener('change',segAuto));
+$('#segSource').addEventListener('change',()=>{
+  const v=$('#segMinVisits');
+  if($('#segSource').value && v.value==='1')v.value='0';
+  else if(!$('#segSource').value && v.value==='0')v.value='1';
+  segAuto();
+});
 // Группа услуг заодно сужает подсказки в поле «Услуга содержит»
 $('#segCategory').addEventListener('change',()=>{renderServiceOptions();segAuto();});
-$('#segReset').onclick=()=>{clearTimeout(segTimer);['segService','segStaff','segFrom','segTo','segComment','segDnc','segDeposit','segSpentFrom','segSpentTo','segDiscount','segDiscountFrom','segCategory','segGood'].forEach(id=>$('#'+id).value='');$('#segMinVisits').value='1';segPresetNew=false;$('#segNew').classList.remove('on');$('#segNewHint').classList.remove('on');$('#segSummary').textContent='';$('#segTable tbody').innerHTML='';$('#segToList').disabled=true;segResults=[];segExcluded.clear();renderServiceOptions();};
+$('#segReset').onclick=()=>{clearTimeout(segTimer);['segService','segStaff','segFrom','segTo','segComment','segDnc','segDeposit','segSpentFrom','segSpentTo','segDiscount','segDiscountFrom','segCategory','segGood','segSource'].forEach(id=>$('#'+id).value='');$('#segMinVisits').value='1';segPresetNew=false;$('#segNew').classList.remove('on');$('#segNewHint').classList.remove('on');$('#segSummary').textContent='';$('#sourceCoverage').textContent='';$('#segTable tbody').innerHTML='';$('#segToList').disabled=true;segResults=[];segExcluded.clear();renderServiceOptions();};
 
 // --- Обновление ---
 // Дёргаем ТОЛЬКО будущие записи (окно «сегодня → +180 дн», 3-6 секунд). Нужно, когда

@@ -467,7 +467,7 @@
           <input id="segTo" type="date">
         </label>
         <label class="segfld">Визитов ≥
-          <input id="segMinVisits" type="number" min="1" value="1">
+          <input id="segMinVisits" type="number" min="0" value="1">
         </label>
         <label class="segfld">Потратил всего от, ₽
           <input id="segSpentFrom" type="number" min="0" placeholder="без ограничения" step="10000">
@@ -477,6 +477,12 @@
         </label>
         <label class="segfld">Комментарий содержит
           <input id="segComment" placeholder="напр. не звонить">
+        </label>
+        <label class="segfld">Источник записи
+          <select id="segSource" title="Хотя бы одна запись через Яндекс.Карты за всю историю, включая отмены и неявки">
+            <option value="">Все источники</option>
+            <option value="yandex_maps">яндекс.карты</option>
+          </select>
         </label>
         <label class="segfld">«Не беспокоить»
           <select id="segDnc">
@@ -518,7 +524,9 @@
         <div class="seg-hint" id="segNewHint">Первичные клиенты: были в салоне ровно один раз и ещё не обработаны админом.
           Цель звонка — обратная связь (NPS). Клиент уходит из списка сам: после второго визита или после любой отметки звонка.</div>
       </div>
-      <div class="seg-coverage"><a onclick="syncComments()">Обновить комментарии, суммы и скидки из YClients</a></div>
+      <div class="seg-coverage"><a onclick="syncComments()">Обновить комментарии, суммы и скидки из YClients</a>
+        <div id="sourceCoverage" style="margin-top:8px"></div>
+      </div>
     </div>
 
     <!-- Точечная сборка: список из конкретных людей, без фильтров -->
@@ -694,6 +702,12 @@
   </section>
 
   <section id="view-clients" style="display:none">
+    <label class="segfld" style="max-width:260px;margin-bottom:12px">Источник записи
+      <select id="clientSource" title="Хотя бы одна запись через Яндекс.Карты за всю историю, включая отмены и неявки">
+        <option value="">Все источники</option>
+        <option value="yandex_maps">яндекс.карты</option>
+      </select>
+    </label>
     <input class="search" id="clientSearch" placeholder="Поиск по имени или телефону…">
     <div class="card" style="margin-top:12px;padding:0">
       <table id="clientTable"><thead><tr><th>Клиент</th><th>Телефон</th><th>Визитов</th><th>Периодичность</th><th>Последний</th><th>Прогноз</th><th></th></tr></thead><tbody></tbody></table>
