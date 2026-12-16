@@ -2,6 +2,7 @@
 
 const { db, MANUAL_LISTS } = require('./db');
 const people = require('./people');
+const { refusalCooldown } = require('./contact-schedule');
 
 const DAY = 86400000;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -186,11 +187,11 @@ function generate(opts = {}) {
   // (у списков task_id = NULL) — для паузы это одинаково «мы уже говорили с человеком».
   const lastCall = new Map();
   for (const r of db.prepare(`
-    SELECT a.client_id, a.created_at, a.result FROM task_actions a
+    SELECT a.client_id, a.created_at, a.result, a.snooze_until FROM task_actions a
     WHERE a.created_at = (SELECT MAX(b.created_at) FROM task_actions b WHERE b.client_id = a.client_id)
   `).all()) {
     const prev = lastCall.get(r.client_id);
-    if (!prev || r.created_at > prev.at) lastCall.set(r.client_id, { at: r.created_at, result: r.result });
+    if (!prev || r.created_at > prev.at) lastCall.set(r.client_id, { at: r.created_at, result: r.result, until: r.snooze_until });
   }
 
   const suppressed = new Set();      // id неприоритетных дублей — задачи не ставим
@@ -233,6 +234,8 @@ function generate(opts = {}) {
     const call = personCall.get(client.id);
     if (!call) return 0;
     if (client.last_visit && new Date(client.last_visit) > new Date(call.at)) return 0;
+    // У отказа с выбранной датой паузу задаёт админ, а не стандартные 90 дней.
+    if (call.result === 'refused' && call.until) return refusalCooldown(call.until);
     const need = call.result === 'refused' ? REFUSAL_COOLDOWN_DAYS
       : call.result === 'no_calls' ? NO_CALLS_COOLDOWN_DAYS   // «просил не звонить» — пауза
       : (CALL_COOLDOWN_DAYS[type] || DEFAULT_COOLDOWN_DAYS);
@@ -378,14 +381,16 @@ function generate(opts = {}) {
 
   // Уборка последствий: задачи, СОЗДАННЫЕ ПОСЛЕ звонка, — это и есть вернувшиеся клиенты.
   // Снимаем их, пока пауза не вышла. Задачу, по которой звонок и был сделан (создана раньше
-  // звонка), не трогаем, «перезвонить/не ответил» (snoozed) — тоже: там пауза задана админом.
+  // звонка), не трогаем, отложенные (snoozed) — тоже: там пауза задана админом.
+  // При отказе с явной датой снимаем и старые параллельные автозадачи по тому же человеку.
   const clientById = new Map(clients.map(c => [c.id, c]));
   const stale = db.prepare(`SELECT id, client_id, type, created_at FROM tasks WHERE status='open' AND ${ENGINE_OWNED}`)
     .all()
     .filter(t => {
       const call = personCall.get(t.client_id);
       const c = clientById.get(t.client_id);
-      return call && c && t.created_at > call.at && cooldownLeft(c, t.type) > 0;
+      return call && c && cooldownLeft(c, t.type) > 0
+        && (t.created_at > call.at || (call.result === 'refused' && call.until));
     });
   if (stale.length) {
     const upd = db.prepare(`UPDATE tasks SET status='dismissed', closed_at=? WHERE id=?`);

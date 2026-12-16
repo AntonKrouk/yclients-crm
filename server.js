@@ -10,6 +10,7 @@ const sync = require('./src/sync');
 const telegram = require('./src/telegram');
 const yc = require('./src/yclients');
 const people = require('./src/people');
+const { isSnoozedResult, validRefusalDate } = require('./src/contact-schedule');
 const { yandexClientIds } = require('./src/booking-source');
 const { sourceCoverage } = require('./src/source-sync');
 const ai = require('./src/ai');
@@ -1303,14 +1304,14 @@ function applyMemberAction(memberId, { result, note, admin, snooze_until } = {})
   if (!(admin || '').trim()) {
     admin = db.prepare('SELECT assignee FROM lists WHERE id=?').get(m.list_id)?.assignee || admin;
   }
-  const status = SNOOZE_RESULTS.has(result) ? 'snoozed' : 'done';
+  const status = isSnoozedResult(result, normSnooze(snooze_until)) ? 'snoozed' : 'done';
   const text = (note && note.trim()) ? note : (m.draft_note || '');   // пустая заметка → черновик
   // срок перезвона: как у задач — сегодня со временем, дата или пауза «не звонить»
   const until = status === 'snoozed' ? (normSnooze(snooze_until) || todayPlus(1)) : null;
   db.prepare(`UPDATE list_members SET status=?, result=?, note=?, admin=?, updated_at=?,
               draft_note=NULL, callback_at=? WHERE id=?`)
     .run(status, result || null, text, admin || 'admin', new Date().toISOString(), until, m.id);
-  recordAction({ memberId: m.id, clientId: m.client_id, admin: admin || 'admin', result: result || null, note: text });
+  recordAction({ memberId: m.id, clientId: m.client_id, admin: admin || 'admin', result: result || null, note: text, snoozeUntil: until });
   if (FINAL_RESULTS.has(result)) {
     const n = closeSameClientRows(m.client_id, { result, note: text, admin, exceptMemberId: m.id });
     if (n) console.log(`[lists] закрыто строк этого же человека в других списках: ${n}`);
@@ -1324,7 +1325,7 @@ function applyMemberAction(memberId, { result, note, admin, snooze_until } = {})
 }
 
 // Отметить результат звонка по участнику списка + записать в ленту клиента
-app.post('/api/lists/:id/members/:memberId/action', (req, res) => {
+app.post('/api/lists/:id/members/:memberId/action', validateRefusalSchedule, (req, res) => {
   const { result, note, admin, snooze_until } = req.body || {};
   const r = applyMemberAction(req.params.memberId, { result, note, admin, snooze_until });
   if (!r) return res.status(404).json({ error: 'member not found' });
@@ -1391,7 +1392,9 @@ app.get('/api/tasks', (req, res) => {
   const rows = db.prepare(`
     SELECT t.id, t.type, t.due_date, t.priority, t.status, t.reason, t.created_at, t.assigned_to, t.draft_note,
            c.id AS client_id, c.name, c.phone, c.last_visit, c.avg_interval_days,
-           c.favorite_staff, c.favorite_service, c.visits_count, c.branch
+           c.favorite_staff, c.favorite_service, c.visits_count, c.branch,
+           (SELECT a.result FROM task_actions a WHERE a.task_id=t.id
+             ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS last_result
     FROM tasks t JOIN clients c ON c.id = t.client_id
     WHERE (t.status = ? ${todayCallback}) ${branch ? 'AND c.branch = ?' : ''}
     -- ручные задачи наверх: админ добавил человека только что и ждёт, что тот попадётся на глаза
@@ -1433,9 +1436,15 @@ app.post('/api/tasks/manual', (req, res) => {
 // сравнивается с datetime('now','localtime') — сервер живёт в Europe/Moscow.
 const SNOOZE_RE = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/;
 const normSnooze = (v) => (typeof v === 'string' && SNOOZE_RE.test(v.trim()) ? v.trim() : null);
-// Результаты, после которых задача не закрывается, а ждёт своего срока.
-// no_calls — «просил пока не звонить»: та же отложенная задача, только надолго (60 дней).
-const SNOOZE_RESULTS = new Set(['callback', 'no_answer', 'no_calls']);
+// Для отказа с выбранной датой проверяем календарь до изменения задачи и истории.
+function validateRefusalSchedule(req, res, next) {
+  const { result, snooze_until } = req.body || {};
+  // Запросы старого интерфейса без срока сохраняют прежнюю логику отказа.
+  if (result === 'refused' && snooze_until != null && !validRefusalDate(snooze_until)) {
+    return res.status(400).json({ error: 'Выберите сегодняшнюю или будущую дату повторного контакта и корректное время' });
+  }
+  next();
+}
 const todayPlus = (days) => {
   const d = new Date(); d.setDate(d.getDate() + days);
   return d.toISOString().slice(0, 10);
@@ -1445,7 +1454,7 @@ const todayPlus = (days) => {
 // не понял, что сработало, или сразу уточнил результат) — это по-прежнему тот же звонок,
 // поэтому свежую запись обновляем, а не плодим новую. Разговор через час — уже новая.
 const SAME_CALL_MINUTES = 10;
-function recordAction({ taskId = null, memberId = null, clientId, admin, result, note }) {
+function recordAction({ taskId = null, memberId = null, clientId, admin, result, note, snoozeUntil = null }) {
   const now = new Date().toISOString();
   const since = new Date(Date.now() - SAME_CALL_MINUTES * 60000).toISOString();
   const key = taskId ? 'task_id' : (memberId ? 'member_id' : null);
@@ -1454,12 +1463,12 @@ function recordAction({ taskId = null, memberId = null, clientId, admin, result,
                   ORDER BY created_at DESC, id DESC LIMIT 1`).get(taskId || memberId, since)
     : null;
   if (recent) {
-    db.prepare('UPDATE task_actions SET admin=?, result=?, note=?, created_at=? WHERE id=?')
-      .run(admin, result, note, now, recent.id);
+    db.prepare('UPDATE task_actions SET admin=?, result=?, note=?, created_at=?, snooze_until=? WHERE id=?')
+      .run(admin, result, note, now, snoozeUntil, recent.id);
     return recent.id;
   }
-  return db.prepare(`INSERT INTO task_actions (task_id, member_id, client_id, admin, result, note, created_at)
-                     VALUES (?,?,?,?,?,?,?)`).run(taskId, memberId, clientId, admin, result, note, now).lastInsertRowid;
+  return db.prepare(`INSERT INTO task_actions (task_id, member_id, client_id, admin, result, note, created_at, snooze_until)
+                     VALUES (?,?,?,?,?,?,?,?)`).run(taskId, memberId, clientId, admin, result, note, now, snoozeUntil).lastInsertRowid;
 }
 
 function applyTaskAction(rawTaskId, { result, note, admin, snooze_days, snooze_until } = {}) {
@@ -1470,7 +1479,6 @@ function applyTaskAction(rawTaskId, { result, note, admin, snooze_days, snooze_u
   // Заметку берём из запроса, но если она пуста — из черновика (админ мог печатать
   // в другой вкладке или нажать кнопку до того, как черновик долетел обратно в поле)
   const text = (note && note.trim()) ? note : (task.draft_note || '');
-  recordAction({ taskId, clientId: task.client_id, admin: admin || 'admin', result: result || null, note: text });
   db.prepare('UPDATE tasks SET draft_note=NULL WHERE id=?').run(taskId);
   // человек ответил по задаче — в списках обзвона он тоже больше не ждёт звонка
   if (FINAL_RESULTS.has(result)) closeSameClientRows(task.client_id, { result, note: text, admin });
@@ -1478,7 +1486,7 @@ function applyTaskAction(rawTaskId, { result, note, admin, snooze_days, snooze_u
   // Логика статуса: перезвонить → откладываем; иначе закрываем
   let newStatus = 'done';
   let due = task.due_date;
-  if (SNOOZE_RESULTS.has(result)) {
+  if (isSnoozedResult(result, normSnooze(snooze_until))) {
     newStatus = 'snoozed';
     const until = normSnooze(snooze_until);
     if (until) {
@@ -1491,6 +1499,8 @@ function applyTaskAction(rawTaskId, { result, note, admin, snooze_days, snooze_u
   }
   db.prepare(`UPDATE tasks SET status=?, due_date=?, assigned_to=?, closed_at=? WHERE id=?`)
     .run(newStatus, due, admin || task.assigned_to, newStatus === 'done' ? new Date().toISOString() : null, taskId);
+  recordAction({ taskId, clientId: task.client_id, admin: admin || 'admin', result: result || null, note: text,
+    snoozeUntil: newStatus === 'snoozed' ? due : null });
 
   // Пишем результат звонка обратно в карточку клиента YClients (фоном, чтобы ответ был мгновенным)
   setImmediate(() => sync.writeCallToYclients(task.client_id, { result, note: text, admin })
@@ -1509,12 +1519,11 @@ function fixAction(rawId, { result, note, admin, snooze_until } = {}) {
   if (!a) return null;
 
   const text = note != null ? String(note) : (a.note || '');
-  db.prepare('UPDATE task_actions SET result=?, note=?, admin=COALESCE(?,admin) WHERE id=?')
-    .run(result, text, (admin || '').trim() || null, id);
-
-  const snoozed = SNOOZE_RESULTS.has(result);
+  const snoozed = isSnoozedResult(result, normSnooze(snooze_until));
   // срок для отложенных: из календаря, иначе «просил не звонить» — два месяца, остальное — завтра
   const until = snoozed ? (normSnooze(snooze_until) || todayPlus(result === 'no_calls' ? 60 : 1)) : null;
+  db.prepare('UPDATE task_actions SET result=?, note=?, admin=COALESCE(?,admin), snooze_until=? WHERE id=?')
+    .run(result, text, (admin || '').trim() || null, until, id);
 
   if (a.task_id) {
     db.prepare(`UPDATE tasks SET status=?, due_date=COALESCE(?,due_date), closed_at=? WHERE id=?`)
@@ -1537,7 +1546,7 @@ function fixAction(rawId, { result, note, admin, snooze_until } = {}) {
   return { ok: true, result, status: snoozed ? 'snoozed' : 'done', due_date: until };
 }
 
-app.patch('/api/actions/:id', (req, res) => {
+app.patch('/api/actions/:id', validateRefusalSchedule, (req, res) => {
   const { result, note, admin, snooze_until } = req.body || {};
   if (!result) return res.status(400).json({ error: 'Укажите результат' });
   const r = fixAction(req.params.id, { result, note, admin, snooze_until });
@@ -1562,7 +1571,7 @@ app.patch('/api/lists/:id/members/:memberId/note', (req, res) => {
 });
 
 // Зафиксировать результат звонка + заметку. Меняет статус задачи.
-app.post('/api/tasks/:id/action', (req, res) => {
+app.post('/api/tasks/:id/action', validateRefusalSchedule, (req, res) => {
   const { result, note, admin, snooze_days, snooze_until } = req.body || {};
   const r = applyTaskAction(req.params.id, { result, note, admin, snooze_days, snooze_until });
   if (!r) return res.status(404).json({ error: 'task not found' });

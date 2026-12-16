@@ -379,7 +379,7 @@ function taskCard(t, res, write){
     <div class="task${t.callback_at?' callback-today':''}" data-id="${t.id}">
       <div class="left">
         <span class="type-badge t-${t.type}">${t.type_label}</span>
-        ${t.callback_at&&!write?`<span class="cb-badge">${ICON.clock}перезвонить${cbTime(t.callback_at)}</span>`:''}
+        ${t.callback_at&&!write?`<span class="cb-badge">${ICON.clock}${t.last_result==='refused'?'написать':'перезвонить'}${cbTime(t.callback_at)}</span>`:''}
         <div class="tname" onclick="openClient(${t.client_id})">${t.name||'Без имени'}${branchTag(t.branch)}</div>
         <div class="tmeta"><span class="phone">${t.phone||'—'}</span> · визитов: ${t.visits_count||0}${t.favorite_staff?` · мастер: ${t.favorite_staff}`:''}</div>
         <div class="treason">${t.reason||''}</div>
@@ -817,12 +817,12 @@ async function bookJustMark(){
   }catch(e){ actFailed(e,null); }
 }
 
-// «Перезвонить» и «Не ответил» — не просто отметка, а договорённость о времени:
+// «Перезвонить», «Не ответил» и «Отказ» открывают календарь повторного контакта:
 // клиент называет когда («после обеда», «в четверг»), админ ставит этот срок в календаре.
 // До срока задача не мозолит глаза, потом сама возвращается в список.
 // write=true — задача из раздела «New»: там не звонят, а пишут, и все подписи меняются.
 async function act(taskId,result,btn,write){
-  if(result==='callback'||result==='no_answer'){ openSnooze({kind:'task',taskId,result,btn,write}); return; }
+  if(result==='callback'||result==='no_answer'||result==='refused'){ openSnooze({kind:'task',taskId,result,btn,write}); return; }
   await sendAct(taskId,result,btn,null,write);
 }
 // Пока запрос в пути, вторая кнопка не срабатывает: иначе быстрый двойной клик уходил
@@ -858,6 +858,7 @@ async function doSendAct(taskId,result,btn,until,write){
   toast(result==='booked'?'Записан'
     : result==='written'?'Написали — карточка убрана'
     : result==='no_calls'?`Не звоним ${NO_CALLS_DAYS} дней — вернётся ${whenLabel(until)}`
+    : result==='refused'&&until?`Отказ сохранён · Написать ${whenLabel(until)}`
     : until?`${write?'Написать':'Перезвонить'} ${whenLabel(until)}`
     : result==='callback'?'Отложено на завтра':'Отмечено');
 }
@@ -893,18 +894,24 @@ function snoozeQuickOptions(){
   out.push({lbl:'Завтра',sub:`${pad2(d1.getDate())}.${pad2(d1.getMonth()+1)}`,date:ymd(d1),time:''});
   out.push({lbl:'Через 3 дня',sub:`${pad2(d3.getDate())}.${pad2(d3.getMonth()+1)}`,date:ymd(d3),time:''});
   out.push({lbl:'Через неделю',sub:`${pad2(d7.getDate())}.${pad2(d7.getMonth()+1)}`,date:ymd(d7),time:''});
+  if(snoozeCtx?.result==='refused'){
+    const d90=new Date(); d90.setDate(d90.getDate()+90);
+    out.push({lbl:'Через 90 дней',sub:`${pad2(d90.getDate())}.${pad2(d90.getMonth()+1)}`,date:ymd(d90),time:''});
+  }
   return out;
 }
 // ctx: {kind:'task', taskId, result, btn} | {kind:'member', listId, memberId, result, btn}
 function openSnooze(ctx){
   snoozeCtx=ctx;
   const {result,btn}=ctx;
+  const refusal=result==='refused';
   // берём только имя, без бейджа филиала, который лежит в том же .tname
   const name=ctx.name||(btn?.closest('.task,.member')?.querySelector('.tname')?.firstChild?.textContent||'').trim();
-  $('#snoozeTitle').textContent = ctx.write?(result==='no_answer'?'Когда написать снова?':'Когда написать?')
+  $('#snoozeTitle').textContent = refusal?'Когда можно написать снова?':ctx.write?(result==='no_answer'?'Когда написать снова?':'Когда написать?')
     : result==='no_answer'?'Когда набрать снова?':'Когда перезвонить?';
   $('#snoozeWho').textContent = (name?`${name}. `:'')
-    + (ctx.write?(result==='no_answer'?'Не ответил — ':'')+'карточка вернётся в раздел «New» к выбранному времени.'
+    + (refusal?'Клиент отказался. Сохраним отказ и вернём карточку к выбранной дате повторного контакта.'
+      : ctx.write?(result==='no_answer'?'Не ответил — ':'')+'карточка вернётся в раздел «New» к выбранному времени.'
       : result==='no_answer'?'Не дозвонились — задача вернётся в список к выбранному времени.'
                            :'Клиент просил перезвонить — задача вернётся в список к выбранному времени.');
   $('#snoozeNoCallsLbl').textContent = ctx.write
@@ -916,7 +923,9 @@ function openSnooze(ctx){
     b.onclick=()=>{const o=opts[+b.dataset.i]; $('#snoozeDate').value=o.date; $('#snoozeTime').value=o.time; syncSnooze();};
   });
   // не дозвонились — по умолчанию пробуем ещё раз сегодня, иначе завтра
-  const def = (result==='no_answer' && opts[0].date===ymd(new Date())) ? opts[0] : opts.find(o=>o.lbl==='Завтра');
+  const def = refusal ? opts.find(o=>o.lbl==='Через 90 дней')
+    : (result==='no_answer' && opts[0].date===ymd(new Date())) ? opts[0] : opts.find(o=>o.lbl==='Завтра');
+  $('#snoozeSubmit').textContent=refusal?'Сохранить отказ':'Отложить';
   $('#snoozeDate').min=ymd(new Date());
   $('#snoozeDate').value=def.date; $('#snoozeTime').value=def.time;
   syncSnooze();
@@ -925,6 +934,8 @@ function openSnooze(ctx){
 function closeSnooze(){ $('#snoozeModal').classList.remove('open'); snoozeCtx=null; }
 function snoozeValue(){
   const d=$('#snoozeDate').value, t=$('#snoozeTime').value;
+  if(snoozeCtx?.result==='refused' && (d<ymd(new Date())
+    || (t && new Date(d+'T'+t+':00')<=new Date())))return null;
   return d ? (t? `${d} ${t}` : d) : null;
 }
 // подсветка выбранного варианта + человеческая подпись «перезвонить …»
@@ -937,7 +948,7 @@ function syncSnooze(){
     b.classList.toggle('on', !!o && o.date===d && (o.time||'')===(t||''));
   });
   // отложенное на сегодня из списка не исчезает — карточка остаётся, но красной
-  const verb = snoozeCtx?.write ? 'написать' : 'перезвонить';
+  const verb = snoozeCtx?.write || snoozeCtx?.result==='refused' ? 'написать' : 'перезвонить';
   $('#snoozeWhen').innerHTML = !v ? 'Выберите дату'
     : d===ymd(new Date()) ? `Останется в списке красной карточкой — <b>${verb}${t?' в '+t:' сегодня'}</b>`
     : `Вернём в задачи <b>${whenLabel(v)}</b>${t?'':' — с утра'}`;
@@ -1037,8 +1048,8 @@ function renderMember(listId,m){
   return `<div class="member ${done?'done':''}${cbShown?' callback-today':''}${later&&!selfBooked?' later':''}" id="mem-${m.member_id}">
     <div class="left">
       ${selfBooked?`<span class="cb-badge booked">${ICON.check}записан ${fmtDT(b.date)}${b.staff?' · '+esc(b.staff):''}</span>`:''}
-      ${cbShown?`<span class="cb-badge">${ICON.clock}перезвонить${cbTime(m.callback_at)}</span>`:''}
-      ${later&&!selfBooked?`<span class="cb-badge later">${ICON.clock}${m.result==='no_calls'?`не звонить до ${dateLabel(m.callback_at)}`:`перезвонить ${whenLabel(m.callback_at)}`}</span>`:''}
+      ${cbShown?`<span class="cb-badge">${ICON.clock}${m.result==='refused'?'написать':'перезвонить'}${cbTime(m.callback_at)}</span>`:''}
+      ${later&&!selfBooked?`<span class="cb-badge later">${ICON.clock}${m.result==='no_calls'?`не звонить до ${dateLabel(m.callback_at)}`:`${m.result==='refused'?'написать':'перезвонить'} ${whenLabel(m.callback_at)}`}</span>`:''}
       <div class="tname" onclick="openClient(${m.client_id})">${m.name||'Без имени'}</div>
       <div class="tmeta"><span class="phone">${m.phone||'—'}</span> · совпадений: ${m.match_visits} · ${rub(m.match_spent)}${m.favorite_staff?' · '+m.favorite_staff:''}</div>
       ${done?`<div class="treason">✓ ${R[m.result]||'обработан'}${m.note?' — «'+m.note+'»':''} · ${m.admin||''}
@@ -1067,8 +1078,8 @@ async function removeMember(listId,memberId,name){
   await reloadListBlock(listId);
 }
 async function memAct(listId,memberId,result,btn){
-  // «Перезвонить» и «Не ответил» — тот же календарь, что и в задачах
-  if(result==='callback'||result==='no_answer'){ openSnooze({kind:'member',listId,memberId,result,btn}); return; }
+  // Тот же календарь повторного контакта, что и в задачах.
+  if(result==='callback'||result==='no_answer'||result==='refused'){ openSnooze({kind:'member',listId,memberId,result,btn}); return; }
   await sendMemAct(listId,memberId,result,btn,null);
 }
 async function sendMemAct(listId,memberId,result,btn,until){
@@ -1084,6 +1095,7 @@ async function doSendMemAct(listId,memberId,result,btn,until){
     body:JSON.stringify({result,note,admin,snooze_until:until})});
   toast(result==='booked'?'Записан'
     : result==='no_calls'?`Не звоним ${NO_CALLS_DAYS} дней — вернётся ${whenLabel(until)}`
+    : result==='refused'&&until?`Отказ сохранён · Написать ${whenLabel(until)}`
     : until?`Перезвонить ${whenLabel(until)}`
     : 'Отмечено');
   await reloadListBlock(listId);
@@ -1212,7 +1224,7 @@ async function renderJournal(url,result,box){
       <span class="jr-res ${it.shown_result||it.result||'no_answer'}">${JR_RES[it.shown_result||it.result]||'звонок'}</span>
       <div class="jr-body">
         <div class="jr-name" onclick="openClient(${it.client_id})">${it.name||'Без имени'}${branchTag(it.branch)}</div>
-        ${it.callback_at?`<div class="jr-callback">${ICON.clock}${it.result==='no_calls'?`не звонить до ${dateLabel(it.callback_at)}`:`набрать ${whenLabel(it.callback_at)}`}</div>`:''}
+        ${it.callback_at?`<div class="jr-callback">${ICON.clock}${it.result==='no_calls'?`не звонить до ${dateLabel(it.callback_at)}`:`${it.result==='refused'?'написать':'набрать'} ${whenLabel(it.callback_at)}`}</div>`:''}
         <div class="jr-meta"><span class="phone">${it.phone||'—'}</span> · звонил: <b>${it.admin||'—'}</b></div>
         ${it.note?`<div class="jr-note">«${it.note}»</div>`:''}
         ${booking}${nowBooked}
@@ -1359,7 +1371,7 @@ function fixPick(result){
     fixCtx=ctx;                 // контекст нужен после возврата из формы записи
     return;
   }
-  if(result==='callback'||result==='no_answer'){
+  if(result==='callback'||result==='no_answer'||result==='refused'){
     $('#fixModal').classList.remove('open');
     openSnooze({kind:'fix',actionId:ctx.actionId,listId:ctx.listId,result,name:ctx.name});
     return;
