@@ -205,6 +205,7 @@ function reloadCurrentView(){
   if(v==='salon') loadSalon();
   else if(v==='calls') loadCalls();
   else if(v==='overview') loadOverview();
+  else if(v==='gifts') loadGifts();
   else if(v==='clients') loadClients($('#clientSearch').value);
   else if(v==='segments'){ segLoaded=false; loadSegments(); }
   else loadTasks();
@@ -238,6 +239,7 @@ function silentRefresh(){
   if(v==='tasks') p=loadTasks();
   else if(v==='calls') p=loadCalls(false);  // без перерисовки списков: свернуло бы раскрытый блок
   else if(v==='overview') p=loadOverview(); // внутри сам обновит журнал звонков
+  else if(v==='gifts') p=loadGifts();
   if(!p) return;
   p.then(()=>{ silentFailed=false; })
    .catch(e=>{ if(!silentFailed){ silentFailed=true;
@@ -293,7 +295,7 @@ document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
   setNav(false);                              // на телефоне меню закрывается само
   $('#topbarView').textContent=t.textContent; // в свёрнутом виде видно, где мы находимся
   const v=t.dataset.view;
-  ['salon','tasks','calls','overview','clients','vip','deposit','bday','scripts','analytics','segments','vitrina'].forEach(name=>$('#view-'+name).style.display = name===v?'':'none');
+  ['salon','tasks','calls','overview','clients','vip','deposit','bday','gifts','scripts','analytics','segments','vitrina'].forEach(name=>$('#view-'+name).style.display = name===v?'':'none');
   if(v==='salon') loadSalon();
   if(v==='tasks') loadTasks();
   if(v==='calls') loadCalls();
@@ -302,6 +304,7 @@ document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
   if(v==='vip') loadList('vip');
   if(v==='deposit') loadList('deposit');
   if(v==='bday') loadBday();
+  if(v==='gifts') loadGifts();
   if(v==='scripts') loadScripts();
   if(v==='analytics') loadAnalytics();
   if(v==='segments') loadSegments();
@@ -2643,7 +2646,7 @@ $('#syncBtn').onclick = async ()=>{
   }
   catch(e){toast('Не удалось обновить: '+(e.message||''),'bad');}
   b.textContent='Обновить';b.disabled=false;
-  loadTasks();
+  if($('.tab.active')?.dataset.view==='gifts') loadGifts(); else loadTasks();
 };
 
 // --- Запись к мастеру: события формы (каждый шаг подгружает следующий) ---

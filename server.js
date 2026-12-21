@@ -154,7 +154,7 @@ app.get('/api/yc-webhook', (req, res) => res.json({ ok: true, hint: 'адрес 
 // Черновики заметок (PATCH) пишутся на каждое нажатие клавиши — их не толкаем, как и вход,
 // скрипты сообщений и витрину: на открытые экраны они не влияют.
 app.use('/api', (req, res, next) => {
-  if (req.method === 'GET' || req.method === 'PATCH' || /^\/(login|logout|yc-webhook|scripts|vitrina)\b/.test(req.path)) return next();
+  if (req.method === 'GET' || req.method === 'PATCH' || req.path === '/gifts/preview' || /^\/(login|logout|yc-webhook|scripts|vitrina)\b/.test(req.path)) return next();
   res.on('finish', () => { if (res.statusCode < 400) live.emit('crm'); });
   next();
 });
@@ -166,7 +166,11 @@ const assetHash = (f) => {
   try { return crypto.createHash('sha1').update(fs.readFileSync(path.join(PUBLIC_DIR, f))).digest('hex').slice(0, 8); }
   catch { return 'dev'; }
 };
-const ASSET_V = assetHash('app.css') + assetHash('app.js');
+const ASSET_V = assetHash('app.css') + assetHash('app.js') + assetHash('gifts.js') + assetHash('gift-columns.js');
+app.get('/vendor/read-excel-file.js', (req,res) => {
+  res.sendFile(path.join(__dirname, 'node_modules/read-excel-file/bundle/read-excel-file.min.js'));
+});
+require('./src/gifts').registerGifts(app, db);
 const INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8').split('__V__').join(ASSET_V);
 
 // Экспериментальная тема «светлый SaaS»: включается адресом /?theme=yc и просто

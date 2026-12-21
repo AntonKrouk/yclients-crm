@@ -92,6 +92,13 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_closures_created ON task_closures(created_at);
 
+  CREATE TABLE IF NOT EXISTS gift_list (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    revision TEXT NOT NULL,
+    saved_at TEXT NOT NULL,
+    entries TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT

@@ -44,6 +44,7 @@
     <button class="tab" data-view="vip">VIP</button>
     <button class="tab" data-view="deposit">Депозит</button>
     <button class="tab" data-view="bday">ДР</button>
+    <button class="tab" data-view="gifts">Подарки</button>
     <button class="tab" data-view="scripts">Скрипты</button>
     <button class="tab" data-view="segments">Конструктор</button>
     <button class="tab" data-view="vitrina">Мастера</button>
@@ -584,6 +585,36 @@
     <div id="depList" style="margin-top:14px"></div>
   </section>
 
+  <section id="view-gifts" style="display:none">
+    <div class="gf-head">
+      <div><h1>Подарки</h1><div id="gfSubtitle">Ближайшие визиты по дням и салонам</div></div>
+      <div class="gf-actions">
+        <a href="/gifts-template.xlsx?v=__V__" download="Prive7-gifts.xlsx">Скачать шаблон</a>
+        <button class="btn primary" id="gfUpload" disabled>Загрузить Excel</button>
+      </div>
+      <input type="file" id="gfFile" accept=".xlsx" hidden>
+    </div>
+    <div id="gfImport" class="card" hidden>
+      <div class="gf-head"><strong id="gfFileName"></strong><button class="btn" id="gfCancel">Отмена</button></div>
+      <div class="gf-fields">
+        <label>Лист<select id="gfSheet"></select></label>
+        <label>Первая строка с клиентами<input type="number" min="1" step="1" id="gfStart"></label>
+        <label>Телефон<select id="gfPhone"></select></label>
+        <label>ФИО или имя<select id="gfName"></select></label>
+        <label>Фамилия отдельно<select id="gfSurname"></select></label>
+        <label>Подарок или заметка<select id="gfGift"></select></label>
+      </div>
+      <div id="gfSample"></div>
+      <div class="gf-actions">
+        <button class="btn primary" id="gfPreview">Проверить список</button>
+        <button class="btn primary" id="gfSave" hidden>Сохранить список</button>
+        <span id="gfHint"></span>
+      </div>
+    </div>
+    <div id="gfError" role="alert" hidden></div>
+    <div id="gfBody" aria-live="polite"></div>
+  </section>
+
   <!-- ДНИ РОЖДЕНИЯ: сверху именинники выбранного дня (по умолчанию сегодня),
        снизу календарь с перелистыванием месяцев. -->
   <section id="view-bday" style="display:none">
@@ -786,5 +817,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="/app.js?v=__V__" defer></script>
+<script src="/gift-columns.js?v=__V__" defer></script>
+<script src="/gifts.js?v=__V__" defer></script>
 </body>
 </html>
