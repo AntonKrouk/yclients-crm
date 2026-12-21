@@ -1,6 +1,7 @@
 'use strict';
 
 const { personKey, normPhone, isRealPhone } = require('./people');
+const { nameIndex } = require('./gift-names');
 const crypto = require('node:crypto');
 
 function invalid(message, status = 400) {
@@ -17,55 +18,57 @@ function validateRows(rows) {
       clean[field] = value.trim();
     }
     if (!clean.name && !clean.phone && !clean.gift) invalid('В списке есть пустые строки.');
+    if (row.choice != null) {
+      const {id,phone} = row.choice;
+      if (clean.phone || !clean.name || !Number.isSafeInteger(id) || id<1 ||
+          typeof phone!=='string' || phone.length>60) invalid('Проверьте выбранную карточку клиента.');
+      clean.choice={id,phone};
+    }
     return clean;
   });
 }
 
-// Сверяем ФИО без учёта порядка слов. По одному имени выбирать человека опасно.
-function fullName(name) {
-  const tokens = String(name || '').toLowerCase().replace(/ё/g, 'е').trim().split(/\s+/);
-  return tokens.filter(t => /\p{L}{2}/u.test(t)).length >= 2 ? tokens.sort().join(' ') : '';
-}
-
 function schedule(db, rows, now = new Date()) {
-  const result = { total:rows.length, duplicates:0, appointments:[], waiting:[], issues:[] };
+  const result = { total:rows.length, booked:0, duplicates:0, appointments:[], waiting:[], issues:[],
+    stats:{phone:0,exact:0,cleaned:0,manual:0} };
   if (!rows.length) return result;
-  const byName = new Map(), clients = new Map();
-  for (const c of db.prepare('SELECT id, name, phone FROM clients ORDER BY visits_count DESC, id').iterate()) {
-    const key = personKey(c);
-    if (!clients.has(key)) clients.set(key, c);
-    const name = fullName(c.name);
-    if (!name) continue;
-    if (!byName.has(name)) byName.set(name, new Map());
-    byName.get(name).set(key, c);
+  const cards = new Map(), clients = new Map();
+  for (const c of db.prepare('SELECT id, name, phone, branch FROM clients ORDER BY visits_count DESC, id').iterate()) {
+    c.key = personKey(c);
+    cards.set(c.id,c);
+    if (!clients.has(c.key)) clients.set(c.key,c);
   }
+  const matchName = nameIndex(cards.values());
   const recipients = new Map();
-  for (const row of rows) {
+  for (const [index,row] of rows.entries()) {
     const digits = normPhone(row.phone);
-    let client, reason;
+    let client, reason, candidates, method='phone';
     if (row.phone) {
       // Не откатываемся на ФИО, если номер указан, но не найден.
       if (!/^\+?[\d\s().-]+$/.test(row.phone) || !isRealPhone(digits) || digits.length > 15) reason = 'Проверьте телефон';
       else client = clients.get(personKey(row));
+    } else if (row.choice) {
+      const selected=cards.get(row.choice.id);
+      if (selected && normPhone(selected.phone)===normPhone(row.choice.phone)) client=selected;
+      else reason='Карточка изменилась. Выберите клиента заново';
+      method='manual';
     } else {
-      const name = fullName(row.name);
-      const candidates = byName.get(name);
-      if (!name) reason = 'Нужны телефон или полное имя';
-      else if (candidates?.size > 1) reason = 'Несколько клиентов с таким ФИО';
-      else client = candidates?.values().next().value;
+      ({client,reason,candidates,method}=matchName(row.name));
     }
     if (!client) {
-      result.issues.push({...row, reason:reason || (row.phone ? 'Номер не найден' : 'ФИО не найдено')});
+      result.issues.push({...row,index,candidates,reason:reason || 'Номер не найден'});
       continue;
     }
-    const key = personKey(client);
+    result.stats[method]++;
+    const key = client.key;
     if (!recipients.has(key)) {
       recipients.set(key,{id:client.id, name:client.name || row.name || 'Без имени', phone:client.phone,
-        gifts:[], byName:!row.phone, sourceName:row.name, visits:0});
+        gifts:[], byName:!row.phone, sourceName:row.name, visits:0,method,manual:[]});
     } else result.duplicates++;
     const person = recipients.get(key);
+    if (method==='manual') person.manual.push({index,name:row.name});
     if (row.gift && !person.gifts.includes(row.gift)) person.gifts.push(row.gift);
-    if (row.phone) person.byName=false;
+    if (row.phone) { person.byName=false; person.method='phone'; }
   }
 
   // Даты в visits хранятся в UTC. Группируем услуги по дню в Петербурге и салону визита.
@@ -117,14 +120,25 @@ function registerGifts(app, db) {
     return {revision:current?.revision || '',savedAt:current?.saved_at,...schedule(db,current ? JSON.parse(current.entries) : [])};
   }));
   app.post('/api/gifts/preview',handle(req => schedule(db,validateRows(req.body?.rows))));
-  app.put('/api/gifts',handle(req => {
-    const rows = validateRows(req.body?.rows);
-    if (req.body.revision !== (read.get()?.revision || '')) invalid('Список уже изменился. Откройте «Подарки» заново и проверьте список.',409);
+  function store(req, edit) {
+    const current=read.get();
+    if (req.body?.revision !== (current?.revision || '')) invalid('Список уже изменился. Откройте «Подарки» заново и проверьте список.',409);
+    let input=req.body.rows;
+    if (edit) {
+      const {index,choice}=req.body;
+      input=current && JSON.parse(current.entries);
+      if (!Number.isInteger(index) || !input?.[index] || choice===undefined) invalid('Проверьте строку списка.');
+      input[index].choice=choice;
+    }
+    const rows = validateRows(input);
     const result = schedule(db,rows);
-    if (result.issues.length === rows.length) invalid('Ни один клиент не найден. Проверьте столбцы.');
+    if (result.issues.some(r=>r.choice && (!edit || r.index===req.body.index))) invalid('Карточка изменилась. Выберите клиента заново.',409);
+    if (!edit && result.issues.length === rows.length) invalid('Ни один клиент не найден. Проверьте столбцы.');
     const revision = crypto.randomUUID(), savedAt = new Date().toISOString();
     if (!save.run(revision,savedAt,JSON.stringify(rows),req.body.revision).changes) invalid('Список уже изменился. Обновите страницу.',409);
     return {revision,savedAt,...result};
-  }));
+  }
+  app.put('/api/gifts',handle(req=>store(req,false)));
+  app.put('/api/gifts/choice',handle(req=>store(req,true)));
 }
 module.exports = { schedule, validateRows, registerGifts };

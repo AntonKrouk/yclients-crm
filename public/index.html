@@ -613,6 +613,13 @@
     </div>
     <div id="gfError" role="alert" hidden></div>
     <div id="gfBody" aria-live="polite"></div>
+    <dialog id="gfPicker" aria-labelledby="gfPickerTitle">
+      <div class="gf-head"><h2 id="gfPickerTitle">Выбрать клиента</h2><button class="btn" id="gfPickerClose">Отмена</button></div>
+      <strong id="gfPickerName"></strong>
+      <p id="gfPickerHint"></p>
+      <input id="gfSearch" type="search" autocomplete="off" placeholder="Фамилия или телефон" aria-label="Найти клиента по фамилии или телефону">
+      <div id="gfOptions" aria-live="polite"></div>
+    </dialog>
   </section>
 
   <!-- ДНИ РОЖДЕНИЯ: сверху именинники выбранного дня (по умолчанию сегодня),

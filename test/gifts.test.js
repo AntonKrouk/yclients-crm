@@ -53,6 +53,33 @@ test('Сверка по человеку, время Петербурга, не�
   assert.deepEqual(d.waiting.map(r=>r.id),[5]);
   assert.deepEqual(d.issues.map(r=>r.reason),['Несколько клиентов с таким ФИО','Нужны телефон или полное имя','Номер не найден','Проверьте телефон']);
 });
+test('Пометки и неоднозначные ФИО в двух салонах',()=>{
+  db.exec(`INSERT INTO clients(id,name,phone,branch) VALUES
+    (6,'Елена Шмелёва (Телеграм) -10%','79123456111','Мытнинская'),
+    (7,'Шмелева Елена 15% писать смс','89123456111','Басков'),
+    (8,'Майя Семёнова','79123456112','Басков'),
+    (9,'Семенова Майя (депозит)','79123456113','Мытнинская'),
+    (10,'Анна (помощница Ирина Ветрова)','79123456114','Басков'),
+    (11,'Лена и Андрей Соколовы','79123456115','Басков'),
+    (12,'Екатерина Ветрова Ивановна','79123456116','Басков'),
+    (13,'-10% на все Мария Ли напоминать за день','79123456117','Басков'),
+    (14,'Ася Иванова-Петрова 1,5ч на маникюр','79123456118','Басков');
+    INSERT INTO visits(client_id,date,branch,status,kind) VALUES
+    (7,'2032-01-03T11:00:00.000Z','Басков','upcoming','visit')`);
+  const rows=validateRows(['Шмелёва Елена $','Майя Семёнова','Ирина Ветрова','Лена и Андрей Соколовы',
+    'Екатерина Ветрова','Ли Мария','Ася Иванова-Петрова','Ася Иванова','Майя'].map(name=>({name})));
+  const d=schedule(db,rows,new Date('2032-01-01'));
+  assert.deepEqual(d.stats,{phone:0,exact:0,cleaned:3,manual:0});
+  assert.equal(d.booked,1);
+  assert.equal(d.appointments[0].branch,'Басков');
+  assert.deepEqual(d.waiting.map(c=>c.id),[13,14]);
+  assert.deepEqual(d.issues.map(r=>r.index),[1,2,3,4,7,8]);
+  assert.deepEqual(d.issues[0].candidates.map(c=>c.id),[8,9]);
+  assert.equal(d.issues[3].candidates[0].id,12);
+  assert.equal(schedule(db,validateRows([{name:'Майя Семёнова',phone:'79123456113'}])).waiting[0].id,9);
+  assert.throws(()=>validateRows([{phone:'79123456113',choice:{id:8,phone:'79123456112'}}]));
+  assert.throws(()=>validateRows([{name:'Елена',choice:{id:'1',phone:''}}]));
+});
 test('Предпросмотр без записи, сохранение, защита от замены и обновление после отмены и переноса',async t=>{
   const app=express(); app.use(express.json()); registerGifts(app,db);
   const srv=app.listen(0,'127.0.0.1');
@@ -79,4 +106,25 @@ test('Предпросмотр без записи, сохранение, защ
   db.exec("UPDATE visits SET status='cancelled' WHERE client_id=1");
   assert.equal((await call()).waiting.length,1);
   assert.equal((await call('PUT','',{revision:saved.revision,rows:[{name:'Морозова Ольга'}]})).waiting[0].id,5);
+
+  const ambiguous={name:'Вера Иванова',gift:'Сертификат'};
+  const choice={id:4,phone:'79123456781'};
+  const before=await call();
+  const preview=await call('POST','/preview',{rows:[{...ambiguous,choice}]});
+  assert.equal(preview.waiting[0].id,4);
+  assert.equal((await call()).revision,before.revision);
+  const picked=await call('PUT','',{revision:before.revision,rows:[{...ambiguous,choice}]});
+  assert.equal((await call()).stats.manual,1);
+  const undo={revision:picked.revision,index:0,choice:null};
+  const cleared=await call('PUT','/choice',undo);
+  assert.equal(cleared.issues[0].candidates.length,2);
+  await call('PUT','/choice',undo,409);
+  const edit={revision:cleared.revision,index:0,choice};
+  await call('PUT','/choice',{...edit,index:1},400);
+  await call('PUT','/choice',{...edit,choice:{...choice,id:3}},409);
+  const actual=await call('PUT','/choice',edit);
+  assert.deepEqual(actual.waiting[0].gifts,['Сертификат']);
+  assert.equal((await call()).waiting[0].manual[0].index,0);
+  db.exec("UPDATE clients SET phone='79123456999' WHERE id=4");
+  assert.equal((await call()).issues.length,1);
 });
