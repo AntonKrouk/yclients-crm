@@ -48,10 +48,44 @@ test('Сверка по человеку, время Петербурга, не�
   assert.equal(d.booked,1);
   assert.equal(d.duplicates,2);
   assert.deepEqual(d.appointments.map(r=>[r.day,r.times,r.branch,r.visits]),[
-    ['2030-01-02',['01:00','02:00'],'Мытнинская',1],['2030-01-03',['14:00'],'Басков',2]]);
+    ['2030-01-01',['17:00'],'Мытнинская',1],['2030-01-02',['01:00','02:00'],'Мытнинская',2],
+    ['2030-01-03',['14:00'],'Басков',3]]);
   assert.deepEqual(d.appointments[0].gifts,['Крем','Сертификат']);
   assert.deepEqual(d.waiting.map(r=>r.id),[5]);
   assert.deepEqual(d.issues.map(r=>r.reason),['Несколько клиентов с таким ФИО','Нужны телефон или полное имя','Номер не найден','Проверьте телефон']);
+});
+test('После начала и завершения визита получатель остаётся до конца дня, затем виден без записи',()=>{
+  const rows=validateRows([{name:'Анна',choice:{id:1,phone:'79123456789'},gift:'Крем'}]);
+  rows[0].givenAt='2030-01-01T10:00:00.000Z';
+  rows[0].givenKey='p:9123456789';
+  const before=JSON.stringify(rows);
+  const at=time=>{
+    const d=schedule(db,rows,new Date(time));
+    assert.equal(d.total,1);
+    assert.equal(d.booked+d.waiting.length,1);
+    assert.equal(d.given.length,1);
+    assert.equal(d.given[0].givenAt,rows[0].givenAt);
+    assert.deepEqual(d.given[0].manual,[{index:0,name:'Анна'}]);
+    assert.equal(JSON.stringify(rows),before);
+    return d;
+  };
+  db.exec('SAVEPOINT gift_day');
+  try {
+    const started=at('2030-01-01T15:00:00Z');
+    assert.equal(started.appointments[0].attended,false);
+    db.exec("UPDATE visits SET status='completed' WHERE client_id=2 AND date<'2030-01-01T21:00:00Z'");
+    const evening=at('2030-01-01T20:59:59Z');
+    assert.equal(evening.appointments[0].attended,true);
+    assert.equal(evening.appointments.length,3);
+    assert.equal(at('2030-01-01T21:00:00Z').appointments.length,2);
+    db.exec("UPDATE visits SET status='completed' WHERE client_id=1");
+    const last=at('2030-01-03T20:59:59Z');
+    assert.equal(last.appointments.length,1);
+    assert.equal(last.appointments[0].attended,true);
+    assert.equal(at('2030-01-03T21:00:00Z').waiting[0].id,1);
+    db.exec("INSERT INTO visits(client_id,date,branch,status,kind) VALUES(2,'2030-01-06T09:00:00Z','Мытнинская','upcoming','visit')");
+    assert.equal(at('2030-01-04T10:00:00Z').appointments[0].day,'2030-01-06');
+  } finally { db.exec('ROLLBACK TO gift_day; RELEASE gift_day'); }
 });
 test('Пометки и неоднозначные ФИО в двух салонах',()=>{
   db.exec(`INSERT INTO clients(id,name,phone,branch) VALUES

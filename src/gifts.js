@@ -116,27 +116,32 @@ function matchRecipients(db, rows, {previous=[],input=[],lookup}={}) {
 function schedule(db, rows, now = new Date(), options) {
   const {result,recipients}=matchRecipients(db,rows,options);
   if (!recipients.size) return result;
-  // Даты в visits хранятся в UTC. Группируем услуги по дню в Петербурге и салону визита.
-  const visits = db.prepare(`SELECT c.id, c.phone, v.date, COALESCE(NULLIF(v.branch,''), c.branch, '') AS branch
+  // Расписание определяет только раздел показа. Оставляем весь текущий день
+  // по Москве, даже если время начала прошло или визит уже закрыли в YCLIENTS.
+  const nowIso=now.toISOString();
+  const today=new Date(now.getTime()+3*3600000).toISOString().slice(0,10);
+  const from=new Date(today+'T00:00:00+03:00').toISOString();
+  const visits = db.prepare(`SELECT c.id, c.phone, v.date, v.status, COALESCE(NULLIF(v.branch,''), c.branch, '') AS branch
     FROM visits v JOIN clients c ON c.id=v.client_id
-    WHERE v.status='upcoming' AND v.date>=? AND COALESCE(v.kind,'visit')!='birthday'
+    WHERE v.date>=? AND (v.status='upcoming' OR (v.status='completed' AND v.date<=?))
+      AND COALESCE(v.kind,'visit')!='birthday'
     ORDER BY v.date, v.id`);
   const seen = new Map();
-  for (const v of visits.iterate(now.toISOString())) {
+  for (const v of visits.iterate(from,nowIso)) {
     const key = personKey(v), recipient = recipients.get(key);
     if (!recipient) continue;
     const local = new Date(Date.parse(v.date) + 3*3600000).toISOString();
     const day = local.slice(0,10), time = local.slice(11,16);
     const slot = JSON.stringify([key,day,v.branch]);
-    if (seen.has(slot)) {
-      const times = seen.get(slot).times;
-      if (!times.includes(time)) times.push(time);
-      continue;
+    let item=seen.get(slot);
+    if (!item) {
+      recipient.visits++;
+      item={...recipient,day,times:[],branch:v.branch,attended:false};
+      result.appointments.push(item);
+      seen.set(slot,item);
     }
-    recipient.visits++;
-    const item = {...recipient,day,times:[time],branch:v.branch};
-    result.appointments.push(item);
-    seen.set(slot,item);
+    if (!item.times.includes(time)) item.times.push(time);
+    if (v.status==='completed') item.attended=true;
   }
   for (const person of recipients.values()) if (!person.visits) result.waiting.push(person);
   result.booked = recipients.size - result.waiting.length;

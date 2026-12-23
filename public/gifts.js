@@ -117,6 +117,7 @@ const loadGifts = (() => {
         ${canChoose?`<button class="btn gf-choose" data-pick="${r.index}">Выбрать клиента</button>`:''}
         ${!isArchived() && (!book || draft) && r.manual?.length ? r.manual.map(m=>`<button class="btn gf-choose" data-undo="${m.index}">Отменить выбор · ${esc(m.name)}</button>`).join(''):''}
         ${r.times && r.visits>1?`<small>Повторный визит</small>`:''}
+        ${r.attended?'<small>Клиент был в салоне</small>':''}
         ${tab==='given'?`<small>Подарили · ${stamp(r.givenAt)}</small>`:''}</div>
       <div class="gf-note">${esc(r.gifts?.join(' · ') || r.gift || '')}</div>
       <div class="gf-controls">
@@ -191,7 +192,7 @@ const loadGifts = (() => {
         html+=`<div class="gf-date"><h2>${day===today?'Сегодня · ':''}${dateLabel(day)}</h2><span>${new Set(items.map(r=>r.id)).size} чел.</span></div>
           <div class="card gf-list">${items.map(row).join('')}</div>`;
       }
-      if (!days.size) html+='<div class="empty">В выбранных филиалах нет предстоящих визитов.</div>';
+      if (!days.size) html+='<div class="empty">В выбранных филиалах нет записей на сегодня и следующие дни. Клиенты без записи остаются в разделе «Без записи».</div>';
     } else {
       const list=lists[tab];
       if (list.length) html+=`<div class="card gf-list">${list.map(row).join('')}</div>`;
