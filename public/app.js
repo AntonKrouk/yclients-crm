@@ -374,18 +374,47 @@ const RES_BDAY = [
   {k:'written',  t:ICON.msg+'Поздравил',     cls:'wide'},
 ];
 
+function taskVisitLabel(visit, time=false) {
+  const format = {day:'numeric',month:'short',timeZone:'Europe/Moscow'};
+  if(time) Object.assign(format,{hour:'2-digit',minute:'2-digit'});
+  return [new Date(visit.date).toLocaleString('ru-RU',format),visit.branch].filter(Boolean).map(esc).join(' · ');
+}
+
+async function skipContact(button,id) {
+  if(!confirm('Закрыть задачу без звонка и сообщения? История контактов сохранится.')) return;
+  button.disabled=true;
+  try {
+    await api('/api/tasks/'+id+'/skip-contact',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({due_date:button.dataset.due})});
+    toast('Задача закрыта без звонка');
+    await loadTasks();
+  } catch(e) { actFailed(e,button); }
+}
+
 // Одна карточка задачи. Отличаются только набор кнопок и подпись поля заметки:
 // в «New» админ пишет сообщение, в остальных разделах — звонит.
 function taskCard(t, res, write){
   const note = write ? 'Заметка о переписке…' : 'Заметка о звонке…';
+  const followup = !!t.callback_at;
+  const changed = followup && (t.visited_since || t.next_visit);
+  const due = t.callback_at || '';
+  const late = followup && t.status==='open';
+  const when = late ? ' · срок прошёл '+due.slice(0,10).split('-').reverse().join('.')+(due.slice(10)||'') : cbTime(due);
+  const message = write || t.last_result==='refused';
+  const reason = followup && t.type!=='manual'
+    ? (changed ? 'Проверьте, нужен ли повторный контакт.' : 'Контакт перенесён администратором.')
+    : t.reason;
   return `
     <div class="task${t.callback_at?' callback-today':''}" data-id="${t.id}">
       <div class="left">
-        <span class="type-badge t-${t.type}">${t.type_label}</span>
-        ${t.callback_at&&!write?`<span class="cb-badge">${ICON.clock}${t.last_result==='refused'?'написать':'перезвонить'}${cbTime(t.callback_at)}</span>`:''}
-        <div class="tname" onclick="openClient(${t.client_id})">${t.name||'Без имени'}${branchTag(t.branch)}</div>
-        <div class="tmeta"><span class="phone">${t.phone||'—'}</span> · визитов: ${t.visits_count||0}${t.favorite_staff?` · мастер: ${t.favorite_staff}`:''}</div>
-        <div class="treason">${t.reason||''}</div>
+        <span class="type-badge t-${t.type}">${followup && t.type!=='manual' ? 'Повторный контакт' : esc(t.type_label)}</span>
+        ${followup?`<span class="cb-badge">${ICON.clock}${message?'написать':'перезвонить'}${esc(when)}</span>`:''}
+        <div class="tname" onclick="openClient(${t.client_id})">${esc(t.name||'Без имени')}${branchTag(t.branch)}</div>
+        <div class="tmeta"><span class="phone">${esc(t.phone||'—')}</span> · визитов: ${t.visits_count||0}${t.favorite_staff?` · мастер: ${esc(t.favorite_staff)}`:''}</div>
+        ${followup && t.visited_since?`<div class="task-visit">${t.unmarked_visit?'Визит без отметки о посещении':'Уже был в салоне'} · ${taskVisitLabel(t.visited_since)}</div>`:''}
+        ${t.next_visit?`<div class="task-visit">Уже записан · ${taskVisitLabel(t.next_visit,true)}</div>`:''}
+        <div class="treason">${esc(reason)}</div>
+        ${changed?`<button class="task-skip" type="button" data-due="${esc(due)}" onclick="skipContact(this,${t.id})">Закрыть без звонка</button>`:''}
       </div>
       <div class="actions">
         <div class="res-row">
@@ -404,8 +433,11 @@ async function loadTasks(){
   await api('/api/tasks/reopen-due',{method:'POST'});
   const tasks = await api(bp('/api/tasks?status=open'));
   const counts = {};
-  tasks.forEach(t=>counts[t.type]=(counts[t.type]||0)+1);
+  // Перенос остаётся тем же заданием в журнале. В плане дня у него свой повод.
+  const category = t => t.callback_at && t.type!=='manual' ? 'followup' : t.type;
+  tasks.forEach(t=>counts[category(t)]=(counts[category(t)]||0)+1);
   const KL={new_client:'New — первый визит',rebook:'Пора записать',no_show:'Не пришёл',reactivation:'Реактивация'};
+  if(counts.followup) KL.followup='Повторные контакты';
   if(counts.bday_congrats) KL.bday_congrats='Поздравить с ДР';
   if(counts.deep_sleep) KL.deep_sleep='Deep Sleep';   // плитка только когда спящие есть
   if(counts.manual) KL.manual='Добавлены вручную';   // плитку показываем, только если такие задачи есть
@@ -414,10 +446,10 @@ async function loadTasks(){
 
   // Новички и именинники — работа «написать», не «позвонить». Отдельными блоками сверху,
   // иначе на общем фоне обзвона теряются.
-  const newbies = tasks.filter(t=>t.type==='new_client');
-  const bdays   = tasks.filter(t=>t.type==='bday_congrats');
-  const deep    = tasks.filter(t=>t.type==='deep_sleep');
-  const rest    = tasks.filter(t=>t.type!=='new_client' && t.type!=='deep_sleep' && t.type!=='bday_congrats');
+  const newbies = tasks.filter(t=>category(t)==='new_client');
+  const bdays   = tasks.filter(t=>category(t)==='bday_congrats');
+  const deep    = tasks.filter(t=>category(t)==='deep_sleep');
+  const rest    = tasks.filter(t=>!['new_client','deep_sleep','bday_congrats'].includes(category(t)));
   $('#newSection').style.display = newbies.length ? '' : 'none';
   $('#newList').innerHTML = newbies.map(t=>taskCard(t,RES_NEW,true)).join('');
   $('#bdaySection').style.display = bdays.length ? '' : 'none';
@@ -432,7 +464,7 @@ async function loadTasks(){
   // не нашёл кого звать. Показываем, сколько человек ждёт перезвона и когда ближайший.
   const list=$('#taskList');
   list.innerHTML = rest.length
-    ? rest.map(t=>taskCard(t,RES,false)).join('')
+    ? rest.map(t=>t.type==='new_client'?taskCard(t,RES_NEW,true):t.type==='bday_congrats'?taskCard(t,RES_BDAY,true):taskCard(t,RES,false)).join('')
     : `<div class="empty">${await emptyTasksHint(deep.length)}</div>`;
   if(GLASS) await glassTasks(counts, KL, newbies.length + bdays.length, rest.length, deep.length);
 }
@@ -914,7 +946,7 @@ function openSnooze(ctx){
     : result==='no_answer'?'Когда набрать снова?':'Когда перезвонить?';
   $('#snoozeWho').textContent = (name?`${name}. `:'')
     + (refusal?'Клиент отказался. Сохраним отказ и вернём карточку к выбранной дате повторного контакта.'
-      : ctx.write?(result==='no_answer'?'Не ответил — ':'')+'карточка вернётся в раздел «New» к выбранному времени.'
+      : ctx.write?(result==='no_answer'?'Не ответил — ':'')+'карточка вернётся в «Обзвон» к выбранному времени.'
       : result==='no_answer'?'Не дозвонились — задача вернётся в список к выбранному времени.'
                            :'Клиент просил перезвонить — задача вернётся в список к выбранному времени.');
   $('#snoozeNoCallsLbl').textContent = ctx.write

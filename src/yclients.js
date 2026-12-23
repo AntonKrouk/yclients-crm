@@ -3,12 +3,14 @@
 // Клиент YClients API v1/v2.
 // Документация: https://developers.yclients.com/ru/
 // Токены читаются ДИНАМИЧЕСКИ из process.env, чтобы вход через /auth активировал
-// боевой режим без перезапуска сервера. Пока нет всех трёх параметров — ДЕМО-режим.
+// боевой режим без перезапуска сервера. JWT приложения имеет приоритет.
 
 const fs = require('node:fs');
 const path = require('node:path');
 
-const BASE = 'https://api.yclients.com/api/v1';
+// JWT приложения заменяет сразу оба старых токена. Не отправляем его на старый домен.
+const appJwt = () => (process.env.YCLIENTS_APP_JWT || '').trim();
+const baseUrl = () => appJwt() ? 'https://partner-api.yclients.ru/api/v1' : 'https://api.yclients.com/api/v1';
 const ENV_FILE = path.join(__dirname, '..', '.env');
 
 const partnerToken = () => process.env.YCLIENTS_PARTNER_TOKEN || '';
@@ -34,12 +36,10 @@ function companies() {
 }
 const companyId = () => companies()[0]?.id || '';
 
-// Боевой режим возможен, если есть партнёрский токен, хотя бы один филиал и ЛИБО готовый
-// user_token, ЛИБО логин+пароль в .env (тогда токен получим сами при старте).
-const isDemo = () => !(partnerToken() && companyId() && (userToken() || (loginCred() && passwordCred())));
+const isDemo = () => !(companyId() && (appJwt() || (partnerToken() && (userToken() || (loginCred() && passwordCred())))));
 
 function headers() {
-  const auth = userToken()
+  const auth = appJwt() ? `Bearer ${appJwt()}` : userToken()
     ? `Bearer ${partnerToken()}, User ${userToken()}`
     : `Bearer ${partnerToken()}`;
   return {
@@ -50,7 +50,7 @@ function headers() {
 }
 
 async function api(pathname, { method = 'GET', body } = {}) {
-  const res = await fetch(BASE + pathname, {
+  const res = await fetch(baseUrl() + pathname, {
     method,
     headers: headers(),
     body: body ? JSON.stringify(body) : undefined,
@@ -79,7 +79,8 @@ function persistEnv(key, value) {
 
 // Обмен логина/пароля администратора YClients на user_token. Пароль НЕ сохраняется.
 async function authenticate(login, password) {
-  const res = await fetch(BASE + '/auth', {
+  if (appJwt()) throw new Error('Включён JWT приложения, вход по паролю YCLIENTS отключён');
+  const res = await fetch(baseUrl() + '/auth', {
     method: 'POST',
     headers: {
       'Accept': 'application/vnd.yclients.v2+json',
@@ -101,6 +102,7 @@ async function authenticate(login, password) {
 // Автовход: если user_token ещё нет, но в .env есть логин/пароль — получаем токен сами.
 // Вызывается при старте сервера и перед синхронизацией.
 async function ensureAuth() {
+  if (appJwt()) return { ok: true, source: 'app_jwt' };
   if (userToken()) return { ok: true, source: 'token' };
   if (partnerToken() && companyId() && loginCred() && passwordCred()) {
     const auth = await authenticate(loginCred(), passwordCred());
@@ -197,9 +199,9 @@ async function fetchRecords(cid, startDate, endDate, onProgress) {
   let total = Infinity;
   // eslint-disable-next-line no-constant-condition
   while (all.length < total) {
-    const res = await fetch(BASE + `/records/${cid}?start_date=${startDate}&end_date=${endDate}&count=${pageSize}&page=${page}`, { headers: headers() });
+    const res = await fetch(baseUrl() + `/records/${cid}?start_date=${startDate}&end_date=${endDate}&count=${pageSize}&page=${page}`, { headers: headers() });
     const json = await res.json().catch(() => null);
-    if (!res.ok || json?.success === false) {
+    if (!res.ok || json?.success === false || !Array.isArray(json?.data)) {
       throw new Error(`YClients /records → ${res.status}: ${json?.meta?.message || ''}`);
     }
     const rows = Array.isArray(json.data) ? json.data : [];
@@ -225,7 +227,7 @@ async function fetchTransactions(cid, startDate, endDate, onProgress) {
   let page = 1;
   // eslint-disable-next-line no-constant-condition
   while (true) {
-    const res = await fetch(BASE + `/transactions/${cid}?start_date=${startDate}&end_date=${endDate}&count=${pageSize}&page=${page}`, { headers: headers() });
+    const res = await fetch(baseUrl() + `/transactions/${cid}?start_date=${startDate}&end_date=${endDate}&count=${pageSize}&page=${page}`, { headers: headers() });
     const json = await res.json().catch(() => null);
     if (!res.ok || json?.success === false) {
       throw new Error(`YClients /transactions → ${res.status}: ${json?.meta?.message || ''}`);

@@ -18,6 +18,7 @@ const vitrina = require('./src/vitrina');
 const salon = require('./src/salon');
 const live = require('./src/live');
 const rules = require('./src/rules');
+const { taskDetails, serviceSQL, unscheduledSQL, scheduled } = require('./src/task-history');
 
 const app = express();
 // Лимит выше стандартных 100 КБ: вебхук YClients присылает запись целиком, с товарами и полями,
@@ -154,7 +155,7 @@ app.get('/api/yc-webhook', (req, res) => res.json({ ok: true, hint: 'адрес 
 // Черновики заметок (PATCH) пишутся на каждое нажатие клавиши — их не толкаем, как и вход,
 // скрипты сообщений и витрину: на открытые экраны они не влияют.
 app.use('/api', (req, res, next) => {
-  if (req.method === 'GET' || req.method === 'PATCH' || req.path === '/gifts/preview' || /^\/(login|logout|yc-webhook|scripts|vitrina)\b/.test(req.path)) return next();
+  if (req.method === 'GET' || req.method === 'PATCH' || req.path === '/gifts/preview' || req.path === '/tasks/reopen-due' || /^\/(login|logout|yc-webhook|scripts|vitrina)\b/.test(req.path)) return next();
   res.on('finish', () => { if (res.statusCode < 400) live.emit('crm'); });
   next();
 });
@@ -445,9 +446,9 @@ for (const [slug, table] of Object.entries(MANUAL_LISTS)) {
   app.get(`/api/${slug}`, (req, res) => {
     const rows = listRows(table);
     // ближайшая будущая запись — по всем карточкам человека
-    const nextVisit = (ids) => db.prepare(`SELECT date, service, staff, branch FROM visits
-      WHERE client_id IN (${ids.map(() => '?').join(',')}) AND status='upcoming' AND date >= datetime('now')
-      ORDER BY date ASC LIMIT 1`).get(...ids);
+    const nextVisit = (ids) => db.prepare(`SELECT date, service, staff, branch FROM visits v
+      WHERE client_id IN (${ids.map(() => '?').join(',')}) AND status='upcoming' AND date >= ? AND ${serviceSQL}
+      ORDER BY date ASC LIMIT 1`).get(...ids,new Date().toISOString());
     const items = rows.map(r => {
       const p = loadPerson(r.client_id);
       if (!p) return null;
@@ -483,7 +484,7 @@ for (const [slug, table] of Object.entries(MANUAL_LISTS)) {
     // такого клиента ведут персонально — автоматические задачи по нему снимаем сразу,
     // не дожидаясь синка
     const dropped = db.prepare(`UPDATE tasks SET status='dismissed', closed_at=?
-                                WHERE client_id=? AND status IN ('open','snoozed')`)
+                                WHERE client_id=? AND ${unscheduledSQL}`)
       .run(new Date().toISOString(), clientId).changes;
     res.json({ ok: true, tasks_dismissed: dropped });
   });
@@ -1168,7 +1169,7 @@ function dismissTasksForCallList(clientIds) {
   for (let i = 0; i < list.length; i += 400) {
     const part = list.slice(i, i + 400);
     n += db.prepare(`UPDATE tasks SET status='dismissed', closed_at=?
-                     WHERE status IN ('open','snoozed')
+                     WHERE ${unscheduledSQL}
                        AND client_id IN (${part.map(() => '?').join(',')})`)
       .run(now, ...part).changes;
   }
@@ -1392,24 +1393,20 @@ app.get('/api/tasks', (req, res) => {
   // «после обеда» — такая карточка должна висеть перед глазами весь день, а не всплывать
   // в 18:00, когда о ней уже забыли. Помечаем их callback_today, фронт красит красным.
   const todayCallback = status === 'open'
-    ? `OR (t.status='snoozed' AND date(t.due_date) = date('now','localtime'))` : '';
+    ? `OR (t.status='snoozed' AND date(t.due_date) = date('now','+3 hours'))` : '';
   const rows = db.prepare(`
-    SELECT t.id, t.type, t.due_date, t.priority, t.status, t.reason, t.created_at, t.assigned_to, t.draft_note,
+    SELECT t.id, t.type, t.due_date, t.priority, t.status, t.was_snoozed, t.reason, t.created_at, t.assigned_to, t.draft_note,
            c.id AS client_id, c.name, c.phone, c.last_visit, c.avg_interval_days,
            c.favorite_staff, c.favorite_service, c.visits_count, c.branch,
-           (SELECT a.result FROM task_actions a WHERE a.task_id=t.id
-             ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS last_result
+           a.result AS last_result, a.created_at AS contact_at, a.snooze_until
     FROM tasks t JOIN clients c ON c.id = t.client_id
+    LEFT JOIN task_actions a ON a.id=(SELECT id FROM task_actions WHERE task_id=t.id ORDER BY created_at DESC,id DESC LIMIT 1)
     WHERE (t.status = ? ${todayCallback}) ${branch ? 'AND c.branch = ?' : ''}
     -- ручные задачи наверх: админ добавил человека только что и ждёт, что тот попадётся на глаза
     ORDER BY (t.status='snoozed') DESC, (t.type='manual') DESC, t.priority ASC, t.created_at ASC
   `).all(...(branch ? [status, branch] : [status]));
-  res.json(rows.map(r => ({
-    ...r,
-    type_label: TYPE_LABEL[r.type] || r.type,
-    // время перезвона показываем только у отложенных на сегодня
-    callback_at: r.status === 'snoozed' ? r.due_date : null,
-  })));
+  const tasks = ['open','snoozed'].includes(status) ? taskDetails(db,rows) : rows;
+  res.json(tasks.map(r => ({...r, type_label: TYPE_LABEL[r.type] || r.type})));
 });
 
 // Добавить клиента в задачи вручную — по одному, кнопкой в «Клиентах» и «Конструкторе».
@@ -1582,13 +1579,25 @@ app.post('/api/tasks/:id/action', validateRefusalSchedule, (req, res) => {
   res.json({ ok: true, status: r.status, due_date: r.due_date });
 });
 
-// Вернуть отложенную задачу в работу. Возвращаем те, чей срок УЖЕ ПРОШЁЛ по дате:
-// отложенные на сегодня и так показываются в списке (красной карточкой со временем),
-// поэтому переводить их в open посреди дня незачем — иначе они потеряли бы пометку.
+// Экран обновляет только существующие задачи. Не рассылаем событие при каждом
+// опросе, иначе открытые вкладки будут бесконечно обновлять друг друга.
 app.post('/api/tasks/reopen-due', (req, res) => {
-  const n = db.prepare(`UPDATE tasks SET status='open'
-    WHERE status='snoozed' AND date(due_date) < date('now','localtime')`).run();
-  res.json({ reopened: n.changes });
+  res.json({ reopened: rules.reviewTasks() });
+});
+
+// Администратор проверил запись и решил не связываться. Не имитируем звонок,
+// не меняем историю договорённости и не отправляем комментарий в YCLIENTS.
+app.post('/api/tasks/:id/skip-contact', (req,res) => {
+  const t = db.prepare(`SELECT t.*,c.phone,a.created_at AS contact_at,a.result AS last_result,a.snooze_until
+    FROM tasks t JOIN clients c ON c.id=t.client_id
+    LEFT JOIN task_actions a ON a.id=(SELECT id FROM task_actions WHERE task_id=t.id ORDER BY created_at DESC,id DESC LIMIT 1)
+    WHERE t.id=? AND (t.status='open' OR (t.status='snoozed' AND date(t.due_date)=date('now','+3 hours')))`).get(Number(req.params.id));
+  const row = t && scheduled(t) && taskDetails(db,[t])[0];
+  if (!row || (!row.next_visit && !row.visited_since) || t.due_date !== req.body?.due_date) {
+    return res.status(409).json({error:'Задача или запись изменилась. Обновите список.'});
+  }
+  db.prepare("UPDATE tasks SET status='dismissed', closed_at=? WHERE id=?").run(new Date().toISOString(),t.id);
+  res.json({ok:true});
 });
 
 // --- Запись клиента к мастеру (создание записи прямо в YClients) --------------
@@ -1985,8 +1994,8 @@ function upcomingByPerson() {
   for (const v of db.prepare(`
     SELECT v.date, v.service, v.staff, v.branch, v.booked_at, c.id, c.phone
     FROM visits v JOIN clients c ON c.id = v.client_id
-    WHERE v.status = 'upcoming' AND v.date >= datetime('now')
-    ORDER BY v.date ASC`).all()) {
+    WHERE v.status = 'upcoming' AND v.date >= ? AND ${serviceSQL}
+    ORDER BY v.date ASC`).all(new Date().toISOString())) {
     const k = people.personKey(v);
     if (!map.has(k)) map.set(k, { next: null, made: [] });
     const e = map.get(k);
@@ -2035,7 +2044,7 @@ function computeClientStats(id, client, ids = [id]) {
   // ставил «пора записать». Отсюда и расхождение — считаем их отдельно, как «не отмечены».
   const nowMs = Date.now();
   const isFuture = v => new Date(v.date).getTime() >= nowMs;
-  const upcoming = visits.filter(v => v.status === 'upcoming' && isFuture(v)).length;
+  const upcoming = visits.filter(v => v.status === 'upcoming' && isFuture(v) && v.kind !== 'birthday' && String(v.service || '').trim()).length;
   const unmarked = visits.filter(v => v.status === 'upcoming' && !isFuture(v) && v.kind !== 'birthday').length;
 
   // Визит = поход в салон (календарный день): за один поход клиент берёт несколько услуг
@@ -2175,7 +2184,7 @@ app.get('/api/clients/:id/timeline', (req, res) => {
       const past = v.status === 'upcoming' && new Date(v.date).getTime() < nowMs;
       // прошедшая запись без отметки посещаемости — не «предстоит»: это либо напоминание о ДР,
       // либо визит, который не закрыли (у бесплатных клиентов услуга только в комментарии)
-      const status = past ? (v.vkind === 'birthday' ? 'birthday' : 'unmarked') : v.status;
+      const status = v.vkind === 'birthday' ? 'birthday' : past ? 'unmarked' : v.status;
       const note = (v.comment || '').split('\n').map(x => x.trim()).find(Boolean) || '';
       return {
         kind: 'visit', date: v.date, status,
@@ -2662,9 +2671,13 @@ async function bootstrap() {
 
   const mode = yc.isDemo() ? 'demo' : 'live';
   const prev = db.prepare('SELECT value FROM meta WHERE key = ?').get('mode')?.value;
+  // При потере ключа во время смены авторизации не подменять рабочую базу демо-данными.
+  if (prev === 'live' && mode === 'demo') {
+    throw new Error('В рабочей базе пропали настройки YCLIENTS. Проверьте COMPANY_ID и токены.');
+  }
   if (prev && prev !== mode) {
     console.log(`[bootstrap] режим сменился ${prev} → ${mode}, очищаю прежние данные`);
-    db.exec('DELETE FROM task_actions; DELETE FROM tasks; DELETE FROM visits; DELETE FROM clients;');
+    db.exec('DELETE FROM gift_list; DELETE FROM task_actions; DELETE FROM tasks; DELETE FROM visits; DELETE FROM clients;');
   }
   db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
     .run('mode', mode);

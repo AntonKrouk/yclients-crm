@@ -588,12 +588,37 @@
   <section id="view-gifts" style="display:none">
     <div class="gf-head">
       <div><h1>Подарки</h1><div id="gfSubtitle">Ближайшие визиты по дням и салонам</div></div>
-      <div class="gf-actions">
+      <div class="gf-actions" id="gfExcel" hidden>
         <a href="/gifts-template.xlsx?v=__V__" download="Prive7-gifts.xlsx">Скачать шаблон</a>
         <button class="btn primary" id="gfUpload" disabled>Загрузить Excel</button>
       </div>
       <input type="file" id="gfFile" accept=".xlsx" hidden>
     </div>
+    <div id="gfListBar" hidden>
+      <select id="gfList" aria-label="Список подарков"></select>
+      <button class="btn" id="gfManage" aria-label="Управление списком" title="Переименовать, архивировать или удалить список">•••</button>
+      <button class="btn" id="gfNew">+ Новый список</button>
+      <button class="btn" id="gfArchive"></button>
+    </div>
+    <div id="gfArchived" hidden>
+      <span></span><button class="btn" id="gfRestore">Восстановить</button>
+    </div>
+    <dialog id="gfListDialog" aria-labelledby="gfListTitle">
+      <form id="gfListForm">
+        <h2 id="gfListTitle">Новый список</h2>
+        <label for="gfListName">Название списка</label>
+        <input id="gfListName" maxlength="100" required placeholder="Например, 8 Марта" autocomplete="off">
+        <div id="gfListError" role="alert" hidden></div>
+        <div class="gf-actions">
+          <button type="button" class="btn" id="gfListCancel">Отмена</button>
+          <button class="btn primary" id="gfListSave">Создать</button>
+        </div>
+        <div id="gfListTools">
+          <button type="button" class="btn" id="gfMove">В архив</button>
+          <button type="button" class="btn" id="gfDelete">Удалить список</button>
+        </div>
+      </form>
+    </dialog>
     <div id="gfImport" class="card" hidden>
       <div class="gf-head"><strong id="gfFileName"></strong><button class="btn" id="gfCancel">Отмена</button></div>
       <div class="gf-fields">
@@ -612,6 +637,7 @@
       </div>
     </div>
     <div id="gfError" role="alert" hidden></div>
+    <input type="search" id="gfFilter" placeholder="Поиск по имени или телефону" aria-label="Поиск по имени или телефону в подарках" autocomplete="off" hidden>
     <div id="gfBody" aria-live="polite"></div>
     <dialog id="gfPicker" aria-labelledby="gfPickerTitle">
       <div class="gf-head"><h2 id="gfPickerTitle">Выбрать клиента</h2><button class="btn" id="gfPickerClose">Отмена</button></div>

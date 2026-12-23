@@ -57,7 +57,7 @@ test('refusal is scheduled in tasks, lists and edits; engine respects the date a
   await new Promise(resolve=>probe.close(resolve));
   const child=spawn(process.execPath,['server.js'],{cwd:path.join(__dirname,'..'),stdio:'ignore',env:{
     ...process.env,PORT:String(port),HOST:'127.0.0.1',DATA_DIR:dir,TZ:'Europe/Moscow',
-    YCLIENTS_PARTNER_TOKEN:'',YCLIENTS_USER_TOKEN:'',YCLIENTS_LOGIN:'',YCLIENTS_PASSWORD:'',
+    YCLIENTS_APP_JWT:'',YCLIENTS_PARTNER_TOKEN:'',YCLIENTS_USER_TOKEN:'',YCLIENTS_LOGIN:'',YCLIENTS_PASSWORD:'',
     TELEGRAM_BOT_TOKEN:'',TELEGRAM_ADMIN_CHATS:'',DASHBOARD_PASSWORD:'',OWNER_PASSWORD:''}});
   const base='http://127.0.0.1:'+port;
   async function send(url,body,method='POST',status=200) {

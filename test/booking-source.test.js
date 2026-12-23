@@ -107,7 +107,7 @@ test('API filters include booking-only clients and all cards of a person without
   const port = probe.address().port;
   await new Promise(resolve=>probe.close(resolve));
   const env = {...process.env,PORT:String(port),HOST:'127.0.0.1',DATA_DIR:dir,
-    YCLIENTS_PARTNER_TOKEN:'',YCLIENTS_USER_TOKEN:'',YCLIENTS_LOGIN:'',YCLIENTS_PASSWORD:'',
+    YCLIENTS_APP_JWT:'',YCLIENTS_PARTNER_TOKEN:'',YCLIENTS_USER_TOKEN:'',YCLIENTS_LOGIN:'',YCLIENTS_PASSWORD:'',
     TELEGRAM_BOT_TOKEN:'',TELEGRAM_ADMIN_CHATS:'',DASHBOARD_PASSWORD:'',OWNER_PASSWORD:''};
   const child = spawn(process.execPath,['server.js'],{cwd:path.join(__dirname,'..'),env,stdio:'ignore'});
   const base='http://127.0.0.1:'+port;

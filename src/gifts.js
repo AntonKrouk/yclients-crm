@@ -28,19 +28,40 @@ function validateRows(rows) {
   });
 }
 
-function schedule(db, rows, now = new Date()) {
-  const result = { total:rows.length, booked:0, duplicates:0, appointments:[], waiting:[], issues:[],
-    stats:{phone:0,exact:0,cleaned:0,manual:0} };
-  if (!rows.length) return result;
+function uniqueNames(rows) {
+  const names=new Map();
+  for (const row of rows) {
+    if (!row.name || row.phone) continue;
+    names.set(row.name,names.has(row.name) ? null : row);
+  }
+  return names;
+}
+
+function directory(db) {
   const cards = new Map(), clients = new Map();
   for (const c of db.prepare('SELECT id, name, phone, branch FROM clients ORDER BY visits_count DESC, id').iterate()) {
     c.key = personKey(c);
     cards.set(c.id,c);
     if (!clients.has(c.key)) clients.set(c.key,c);
   }
-  const matchName = nameIndex(cards.values());
+  return {cards,clients,matchName:nameIndex(cards.values())};
+}
+
+function matchRecipients(db, rows, {previous=[],input=[],lookup}={}) {
+  const result = { total:rows.length, booked:0, duplicates:0, appointments:[], waiting:[], issues:[], given:[],
+    stats:{phone:0,exact:0,cleaned:0,manual:0} };
   const recipients = new Map();
+  if (!rows.length) return {result,recipients};
+  const {cards,clients,matchName}=lookup || directory(db);
+  // При замене файла переносим выдачу по человеку, независимо от порядка строк и салона.
+  const issued = new Map(previous.filter(r=>r.givenAt && r.givenKey).map(r=>[r.givenKey,r.givenAt]));
+  const oldNames=uniqueNames(previous), newNames=uniqueNames(rows);
   for (const [index,row] of rows.entries()) {
+    const old = newNames.get(row.name)===row && oldNames.get(row.name);
+    if (old?.choice && !Object.hasOwn(input[index] || {}, 'choice')) {
+      const card=cards.get(old.choice.id);
+      if (card && normPhone(card.phone)===normPhone(old.choice.phone)) row.choice=old.choice;
+    }
     const digits = normPhone(row.phone);
     let client, reason, candidates, method='phone';
     if (row.phone) {
@@ -55,22 +76,46 @@ function schedule(db, rows, now = new Date()) {
     } else {
       ({client,reason,candidates,method}=matchName(row.name));
     }
+    if (client && row.givenKey && row.givenKey!==client.key) {
+      client=null;
+      reason='Получатель изменился. Проверьте выдачу подарка';
+    }
     if (!client) {
-      result.issues.push({...row,index,candidates,reason:reason || 'Номер не найден'});
+      const issue={...row,index,candidates,reason:reason || 'Номер не найден'};
+      result.issues.push(issue);
+      if (row.givenAt) result.given.push(issue);
       continue;
     }
     result.stats[method]++;
     const key = client.key;
     if (!recipients.has(key)) {
-      recipients.set(key,{id:client.id, name:client.name || row.name || 'Без имени', phone:client.phone,
-        gifts:[], byName:!row.phone, sourceName:row.name, visits:0,method,manual:[]});
+      recipients.set(key,{index,id:client.id, name:client.name || row.name || 'Без имени', phone:client.phone,
+        gifts:[], byName:!row.phone, sourceName:row.name, sourceNames:[], indices:[], visits:0,method,manual:[]});
+      if (issued.has(key)) {
+        row.givenAt=issued.get(key);
+        row.givenKey=key;
+      }
     } else result.duplicates++;
     const person = recipients.get(key);
+    person.indices.push(index);
+    if (row.name && !person.sourceNames.includes(row.name)) person.sourceNames.push(row.name);
+    if (row.givenAt) {
+      row.givenKey=key;
+      person.givenAt=row.givenAt;
+    }
     if (method==='manual') person.manual.push({index,name:row.name});
     if (row.gift && !person.gifts.includes(row.gift)) person.gifts.push(row.gift);
     if (row.phone) { person.byName=false; person.method='phone'; }
   }
 
+  for (const person of recipients.values()) if (person.givenAt) result.given.push(person);
+  result.given.sort((a,b)=>b.givenAt.localeCompare(a.givenAt));
+  return {result,recipients};
+}
+
+function schedule(db, rows, now = new Date(), options) {
+  const {result,recipients}=matchRecipients(db,rows,options);
+  if (!recipients.size) return result;
   // Даты в visits хранятся в UTC. Группируем услуги по дню в Петербурге и салону визита.
   const visits = db.prepare(`SELECT c.id, c.phone, v.date, COALESCE(NULLIF(v.branch,''), c.branch, '') AS branch
     FROM visits v JOIN clients c ON c.id=v.client_id
@@ -98,47 +143,130 @@ function schedule(db, rows, now = new Date()) {
   return result;
 }
 
-// Один общий список. В базе только выбранные колонки, исходный файл остаётся в браузере.
-// Пересчёт при чтении учитывает переносы, отмены и новые карточки после синхронизации.
+// У каждого списка своя версия. В архиве выдачи и визиты зафиксированы на дату завершения.
 function registerGifts(app, db) {
-  const read = db.prepare('SELECT revision, saved_at, entries FROM gift_list WHERE id=1');
-  const save = db.prepare(`INSERT INTO gift_list(id,revision,saved_at,entries) VALUES(1,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, saved_at=excluded.saved_at, entries=excluded.entries
-    WHERE gift_list.revision=?`);
+  const catalog=db.prepare(`SELECT id,name,archived_at AS archivedAt FROM gift_list
+    ORDER BY archived_at IS NOT NULL, archived_at DESC, id`);
+  const read=db.prepare('SELECT * FROM gift_list WHERE id=?');
+  const save=db.prepare(`UPDATE gift_list SET revision=?,saved_at=?,entries=?
+    WHERE id=? AND revision=? AND archived_at IS NULL`);
+  function conflict() {
+    invalid('Список изменился. Обновите данные и повторите действие.',409);
+  }
+  function getList(id) {
+    if (!Number.isSafeInteger(id) || id<1) invalid('Выберите список подарков.');
+    const list=read.get(id);
+    if (!list) invalid('Этот список уже удалён.',404);
+    return list;
+  }
+  function checkedList(req) {
+    const list=getList(req.body?.listId);
+    if (req.body.revision!==list.revision) conflict();
+    return list;
+  }
+  function view(id, result) {
+    const lists=catalog.all();
+    const listId=id ?? lists[0]?.id ?? null;
+    if (!listId) return {lists,listId,...schedule(db,[])};
+    const list=getList(listId);
+    const data=result || (list.archived_at ? JSON.parse(list.snapshot) : schedule(db,JSON.parse(list.entries)));
+    return {lists,listId,revision:list.revision,savedAt:list.saved_at,...data};
+  }
+  function listName(value) {
+    const name=typeof value==='string' ? value.trim().replace(/\s+/g,' ').normalize('NFC') : '';
+    if (!name || name.length>100) invalid('Введите название от 1 до 100 символов.');
+    return [name,name.toLowerCase()];
+  }
   function handle(fn) {
     return (req,res) => {
       res.set('Cache-Control','no-store');
       try { res.json(fn(req)); }
       catch (err) {
+        if (err.errcode===2067) return res.status(400).json({error:'Такой список уже есть. Проверьте также архив.'});
         if (!err.status) console.error('[gifts]',err.message);
         res.status(err.status || 500).json({error:err.status ? err.message : 'Не удалось прочитать список подарков'});
       }
     };
   }
-  app.get('/api/gifts',handle(() => {
-    const current = read.get();
-    return {revision:current?.revision || '',savedAt:current?.saved_at,...schedule(db,current ? JSON.parse(current.entries) : [])};
+  app.get('/api/gifts',handle(req => view(req.query.listId===undefined ? null : Number(req.query.listId))));
+  app.post('/api/gifts/lists',handle(req=>{
+    const name=listName(req.body?.name);
+    const created=db.prepare('INSERT INTO gift_list(name,name_key,revision) VALUES(?,?,?)').run(...name,crypto.randomUUID());
+    return view(created.lastInsertRowid);
   }));
-  app.post('/api/gifts/preview',handle(req => schedule(db,validateRows(req.body?.rows))));
-  function store(req, edit) {
-    const current=read.get();
-    if (req.body?.revision !== (current?.revision || '')) invalid('Список уже изменился. Откройте «Подарки» заново и проверьте список.',409);
-    let input=req.body.rows;
-    if (edit) {
-      const {index,choice}=req.body;
-      input=current && JSON.parse(current.entries);
-      if (!Number.isInteger(index) || !input?.[index] || choice===undefined) invalid('Проверьте строку списка.');
-      input[index].choice=choice;
+  app.put('/api/gifts/lists',handle(req=>{
+    const list=checkedList(req);
+    const {name,archived}=req.body;
+    const version=crypto.randomUUID();
+    let updated;
+    if (name!==undefined && archived===undefined) {
+      updated=db.prepare('UPDATE gift_list SET name=?,name_key=?,revision=? WHERE id=? AND revision=?')
+        .run(...listName(name),version,list.id,list.revision);
+    } else if (typeof archived==='boolean' && name===undefined) {
+      if (archived===Boolean(list.archived_at)) conflict();
+      const now=new Date();
+      const snapshot=archived ? JSON.stringify(schedule(db,JSON.parse(list.entries),now)) : null;
+      updated=db.prepare('UPDATE gift_list SET archived_at=?,snapshot=?,revision=? WHERE id=? AND revision=?')
+        .run(archived ? now.toISOString() : null,snapshot,version,list.id,list.revision);
+    } else invalid('Выберите действие со списком.');
+    if (!updated.changes) conflict();
+    return view(list.id);
+  }));
+  app.delete('/api/gifts/lists',handle(req=>{
+    const list=checkedList(req);
+    if (!db.prepare('DELETE FROM gift_list WHERE id=? AND revision=?').run(list.id,list.revision).changes) conflict();
+    return view();
+  }));
+  function store(req, action) {
+    const current=checkedList(req);
+    if (current.archived_at) invalid('Список в архиве. Сначала восстановите его.',409);
+    const {index,choice,rows:input,given,id}=req.body || {};
+    const previous=JSON.parse(current.entries);
+    const importing=action==='preview' || action==='replace';
+    const rows=importing ? validateRows(input) : previous;
+    const options=importing ? {previous,input} : {};
+    if (!importing) {
+      if (!Number.isInteger(index) || !rows[index]) invalid('Проверьте строку списка.');
+      if (action==='choice') {
+        if (choice===undefined) invalid('Выберите карточку клиента.');
+        rows[index].choice=validateRows([{...rows[index],choice}])[0].choice;
+      } else {
+        options.lookup=directory(db);
+        const {result,recipients}=matchRecipients(db,rows,options);
+        const person=Array.from(recipients.values()).find(p=>p.index===index) ||
+          result.issues.find(p=>p.index===index);
+        if (!person || (person.id ?? null)!==id) invalid('Клиент изменился. Проверьте список.',409);
+        const indices=person.indices || [index];
+        if (action==='remove') {
+          for (const i of indices.reverse()) rows.splice(i,1);
+        } else {
+          if (typeof given!=='boolean') invalid('Укажите статус подарка.');
+          for (const i of indices) {
+            delete rows[i].givenAt;
+            delete rows[i].givenKey;
+          }
+          if (given) {
+            rows[index].givenAt=new Date().toISOString();
+            if (person.id) rows[index].givenKey=personKey(person);
+          }
+        }
+      }
     }
-    const rows = validateRows(input);
-    const result = schedule(db,rows);
-    if (result.issues.some(r=>r.choice && (!edit || r.index===req.body.index))) invalid('Карточка изменилась. Выберите клиента заново.',409);
-    if (!edit && result.issues.length === rows.length) invalid('Ни один клиент не найден. Проверьте столбцы.');
-    const revision = crypto.randomUUID(), savedAt = new Date().toISOString();
-    if (!save.run(revision,savedAt,JSON.stringify(rows),req.body.revision).changes) invalid('Список уже изменился. Обновите страницу.',409);
-    return {revision,savedAt,...result};
+    const result = schedule(db,rows,new Date(),options);
+    if (action==='preview') return result;
+    if (importing && req.body.expectedGiven!==undefined && req.body.expectedGiven!==result.given.length) {
+      invalid('Количество выдач изменилось. Проверьте файл заново.',409);
+    }
+    if (result.issues.some(r=>r.choice && (importing || (action==='choice' && r.index===index)))) invalid('Карточка изменилась. Выберите клиента заново.',409);
+    if (importing && result.issues.length === rows.length) invalid('Ни один клиент не найден. Проверьте столбцы.');
+    const revision = crypto.randomUUID(), savedAt = importing ? new Date().toISOString() : current.saved_at;
+    if (!save.run(revision,savedAt,JSON.stringify(rows),current.id,current.revision).changes) conflict();
+    return view(current.id,result);
   }
-  app.put('/api/gifts',handle(req=>store(req,false)));
-  app.put('/api/gifts/choice',handle(req=>store(req,true)));
+  app.post('/api/gifts/preview',handle(req=>store(req,'preview')));
+  app.put('/api/gifts',handle(req=>store(req,'replace')));
+  app.put('/api/gifts/choice',handle(req=>store(req,'choice')));
+  app.put('/api/gifts/given',handle(req=>store(req,'given')));
+  app.delete('/api/gifts/recipient',handle(req=>store(req,'remove')));
 }
 module.exports = { schedule, validateRows, registerGifts };

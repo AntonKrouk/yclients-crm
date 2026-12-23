@@ -80,18 +80,26 @@ test('Пометки и неоднозначные ФИО в двух салон
   assert.throws(()=>validateRows([{phone:'79123456113',choice:{id:8,phone:'79123456112'}}]));
   assert.throws(()=>validateRows([{name:'Елена',choice:{id:'1',phone:''}}]));
 });
-test('Предпросмотр без записи, сохранение, защита от замены и обновление после отмены и переноса',async t=>{
+async function giftsApi(t,create=true) {
   const app=express(); app.use(express.json()); registerGifts(app,db);
   const srv=app.listen(0,'127.0.0.1');
   await new Promise((ok,fail)=>{srv.once('listening',ok);srv.once('error',fail);});
   t.after(()=>srv.close());
-  const call=async(method='GET',suffix='',body,status=200)=>{
+  const request=async(method='GET',suffix='',body,status=200)=>{
     const response=await fetch('http://127.0.0.1:'+srv.address().port+'/api/gifts'+suffix,
       {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    assert.equal(response.status,status);
+    assert.equal(response.status,status,method+' /api/gifts'+suffix);
     return response.json();
   };
-  const upload={rows:[{phone:'89123456789',gift:'Крем',other:'Скрыто'}],revision:''};
+  if (!create) return request;
+  const list=await request('POST','/lists',{name:t.name.slice(0,95)});
+  return (method='GET',suffix='',body,status)=>method==='GET'
+    ? request('GET','?listId='+list.listId)
+    : request(method,suffix,{listId:list.listId,...body},status);
+}
+test('Предпросмотр без записи, сохранение, защита от замены и обновление после отмены и переноса',async t=>{
+  const call=await giftsApi(t);
+  const upload={rows:[{phone:'89123456789',gift:'Крем',other:'Скрыто'}],revision:(await call()).revision};
   assert.equal((await call('POST','/preview',upload)).booked,1);
   assert.equal((await call()).total,0);
   const saved=await call('PUT','',upload);
@@ -110,7 +118,7 @@ test('Предпросмотр без записи, сохранение, защ
   const ambiguous={name:'Вера Иванова',gift:'Сертификат'};
   const choice={id:4,phone:'79123456781'};
   const before=await call();
-  const preview=await call('POST','/preview',{rows:[{...ambiguous,choice}]});
+  const preview=await call('POST','/preview',{revision:before.revision,rows:[{...ambiguous,choice}]});
   assert.equal(preview.waiting[0].id,4);
   assert.equal((await call()).revision,before.revision);
   const picked=await call('PUT','',{revision:before.revision,rows:[{...ambiguous,choice}]});
@@ -127,4 +135,130 @@ test('Предпросмотр без записи, сохранение, защ
   assert.equal((await call()).waiting[0].manual[0].index,0);
   db.exec("UPDATE clients SET phone='79123456999' WHERE id=4");
   assert.equal((await call()).issues.length,1);
+});
+
+test('Одна выдача на все визиты и филиалы, отмена, проверка версии и удаление из списка',async t=>{
+  const call=await giftsApi(t);
+  db.exec("UPDATE visits SET status='upcoming' WHERE client_id IN (1,2)");
+  const rows=[{phone:'89123456789',givenAt:'fake'},{name:'Анна Фёдорова'},{name:'Вера Иванова'}];
+  const list=await call('PUT','',{revision:(await call()).revision,rows});
+  assert.equal(list.given.length,0);
+  assert.equal(list.appointments.length,3);
+  const give={revision:list.revision,index:0,id:1,given:true};
+  await call('PUT','/given',{...give,given:1},400);
+  await call('PUT','/given',{...give,id:2},409);
+  const marked=await call('PUT','/given',give);
+  assert.equal(marked.given.length,1);
+  assert.ok(marked.given[0].givenAt);
+  assert.ok(marked.appointments.every(a=>a.givenAt===marked.given[0].givenAt));
+  assert.equal((await call()).given.length,1);
+  await call('DELETE','/recipient',give,409);
+  await call('PUT','/given',give,409);
+  const undo=await call('PUT','/given',{...give,revision:marked.revision,given:false});
+  assert.equal(undo.given.length,0);
+  assert.ok(undo.appointments.every(a=>!a.givenAt));
+  const review=await call('PUT','/given',{revision:undo.revision,index:2,id:null,given:true});
+  assert.equal(review.given[0].name,'Вера Иванова');
+  const remaining=await call('DELETE','/recipient',{revision:review.revision,index:0,id:1});
+  assert.equal(remaining.total,1);
+  assert.equal(remaining.issues[0].index,0);
+  assert.equal(remaining.given.length,1);
+  const empty=await call('DELETE','/recipient',{revision:remaining.revision,index:0,id:null});
+  assert.equal(empty.total,0);
+  assert.equal((await call()).given.length,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM visits WHERE client_id IN (1,2)').get().n,5);
+  assert.equal(db.prepare('SELECT count(*) n FROM clients WHERE id IN (1,2)').get().n,2);
+});
+
+test('Новый файл переносит отметки по клиенту, сохраняет ручной выбор и не переносит на тёзку',async t=>{
+  const call=await giftsApi(t);
+  const choice={id:3,phone:'79123456780'};
+  const rows=[{name:'Вера Иванова',choice},{name:'Анна Фёдорова'},{name:'Ольга Морозова'}];
+  let list=await call('PUT','',{revision:(await call()).revision,rows});
+  for(const [index,id] of [[0,3],[1,1],[2,5]]) {
+    list=await call('PUT','/given',{revision:list.revision,index,id,given:true});
+  }
+  const next={revision:list.revision,rows:[{phone:'+7 (912) 345-67-89',gift:'Крем'},{name:'Вера Иванова'}]};
+  const preview=await call('POST','/preview',next);
+  assert.equal(preview.given.length,2);
+  await call('PUT','',{...next,expectedGiven:3},409);
+  assert.equal(preview.stats.manual,1);
+  assert.equal((await call()).given.length,3);
+  const cleared=await call('POST','/preview',{...next,rows:[{name:'Вера Иванова',choice:null}]});
+  assert.equal(cleared.issues.length,1);
+  assert.equal(cleared.given.length,0);
+  const other=await call('POST','/preview',{...next,rows:[{name:'Вера Иванова',choice:{id:4,phone:db.prepare('SELECT phone FROM clients WHERE id=4').get().phone}}]});
+  assert.equal(other.given.length,0);
+  const saved=await call('PUT','',{...next,expectedGiven:preview.given.length});
+  assert.deepEqual(saved.given,preview.given);
+  assert.deepEqual((await call()).given,saved.given);
+  assert.deepEqual(saved.appointments[0].gifts,['Крем']);
+  const undo=await call('PUT','/choice',{revision:saved.revision,index:1,choice:null});
+  assert.equal(undo.given.length,2);
+  assert.ok(undo.issues[0].givenAt);
+  assert.equal((await call('PUT','/choice',{revision:undo.revision,index:1,choice})).given.length,2);
+});
+
+test('Перенос прежнего списка сохраняет исходные строки и не повторяется после удаления',()=>{
+  const migrate=require('../src/gift-list-schema');
+  const legacy=new (require('node:sqlite').DatabaseSync)(':memory:');
+  try {
+    legacy.exec('CREATE TABLE gift_list(id INTEGER PRIMARY KEY CHECK(id=1), revision TEXT, saved_at TEXT, entries TEXT)');
+    const entries=JSON.stringify([{name:'Вера',choice:{id:3,phone:'79123456780'},givenKey:'p:9123456780',givenAt:'2026-12-11'}]);
+    legacy.prepare('INSERT INTO gift_list VALUES(1,?,?,?)').run('v1','2026-12-01',entries);
+    migrate(legacy);
+    migrate(legacy);
+    const row=legacy.prepare('SELECT * FROM gift_list').get();
+    assert.equal(row.name,'Новый год 2027');
+    assert.equal(row.entries,entries);
+    assert.equal(row.saved_at,'2026-12-01');
+    assert.equal(row.revision,'v1');
+    assert.equal(row.archived_at,null);
+    legacy.exec('DELETE FROM gift_list');
+    migrate(legacy);
+    assert.equal(legacy.prepare('SELECT count(*) n FROM gift_list').get().n,0);
+  } finally {legacy.close();}
+});
+
+test('Списки независимы, архив хранит снимок, восстановление возвращает актуальные визиты',async t=>{
+  const call=await giftsApi(t,false);
+  const ref=({listId,revision})=>({listId,revision});
+  const read=list=>call('GET','?listId='+list.listId);
+  const create=name=>call('POST','/lists',{name});
+  const rows=[{phone:'89123456789',gift:'Сертификат'}];
+  const fill=list=>call('PUT','',{...ref(list),rows});
+  let a=await fill(await create('Новый год 2027'));
+  let b=await create('  8   Марта  ');
+  assert.equal(b.lists.find(l=>l.id===b.listId).name,'8 Марта');
+  await call('POST','/lists',{name:'8 марта'},400);
+  await call('POST','/lists',{name:'   '},400);
+  await call('PUT','/lists',{...ref(b),name:'Новый год 2027'},400);
+  await call('PUT','',{...ref(b),revision:a.revision,rows},409);
+  await call('PUT','',{revision:a.revision,rows},400);
+  const give={index:0,id:1,given:true};
+  a=await call('PUT','/given',{...ref(a),...give});
+  assert.equal(a.given.length,1);
+  assert.equal((await call('POST','/preview',{...ref(b),rows})).given.length,0);
+  b=await fill(b);
+  assert.equal(b.given.length,0);
+  const renamed=await call('PUT','/lists',{...ref(b),name:'VIP-клиенты'});
+  assert.equal(renamed.lists.find(l=>l.id===b.listId).name,'VIP-клиенты');
+  await call('DELETE','/lists',ref(b),409);
+  const archived=await call('PUT','/lists',{...ref(a),archived:true});
+  assert.ok(archived.lists.find(l=>l.id===a.listId).archivedAt);
+  assert.ok(archived.appointments.length);
+  db.exec("UPDATE visits SET status='cancelled' WHERE client_id IN (1,2)");
+  assert.deepEqual((await read(a)).appointments,archived.appointments);
+  assert.equal((await read(b)).appointments.length,0);
+  for(const [method,path] of [['PUT',''],['POST','/preview'],['PUT','/choice'],['PUT','/given'],['DELETE','/recipient']]) {
+    await call(method,path,{...ref(archived),...give,rows,choice:null},409);
+  }
+  const restored=await call('PUT','/lists',{...ref(archived),archived:false});
+  assert.equal(restored.appointments.length,0);
+  assert.equal(restored.given.length,1);
+  await call('DELETE','/lists',ref(renamed));
+  assert.equal((await read(a)).given.length,1);
+  await call('GET','?listId='+b.listId,undefined,404);
+  await call('DELETE','/lists',ref(restored));
+  await call('PUT','',{...ref(restored),rows},404);
 });

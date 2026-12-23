@@ -92,13 +92,6 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_closures_created ON task_closures(created_at);
 
-  CREATE TABLE IF NOT EXISTS gift_list (
-    id INTEGER PRIMARY KEY CHECK(id=1),
-    revision TEXT NOT NULL,
-    saved_at TEXT NOT NULL,
-    entries TEXT NOT NULL
-  );
-
   CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -254,7 +247,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_visits_client ON visits(client_id);
   CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
   CREATE INDEX IF NOT EXISTS idx_actions_client ON task_actions(client_id);
+  CREATE INDEX IF NOT EXISTS idx_actions_task_latest ON task_actions(task_id, created_at DESC, id DESC);
 `);
+
+require('./gift-list-schema')(db);
 
 // --- Миграция: мультифилиальность (company_id + branch у clients и visits) ---
 function ensureColumn(table, col, type) {
@@ -304,6 +300,8 @@ ensureColumn('list_members', 'draft_note', 'TEXT');
 // снимаются автоматической уборкой: админ добавил человека осознанно, задача висит до звонка.
 ensureColumn('tasks', 'source', 'TEXT');
 ensureColumn('tasks', 'added_by', 'TEXT');
+// При возврате старых переносов в open сохраняем факт переноса даже без строки в журнале.
+ensureColumn('tasks', 'was_snoozed', 'INTEGER DEFAULT 0');
 // Срок перезвона по участнику списка — то же, что due_date у задачи:
 // «YYYY-MM-DD» или «YYYY-MM-DD HH:MM», если админ договорился на время.
 ensureColumn('list_members', 'callback_at', 'TEXT');

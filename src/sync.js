@@ -3,6 +3,7 @@
 const { db } = require('./db');
 const yc = require('./yclients');
 const rules = require('./rules');
+const { serviceSQL } = require('./task-history');
 const people = require('./people');
 const { recordSource } = require('./booking-source');
 
@@ -376,7 +377,7 @@ function recomputeAutoBooked() {
   for (const v of db.prepare(`
     SELECT COALESCE(v.booked_at, v.date) AS at, c.id, c.phone
     FROM visits v JOIN clients c ON c.id = v.client_id
-    WHERE COALESCE(v.status,'') <> 'cancelled' AND COALESCE(v.booked_at, v.date) IS NOT NULL`).all()) {
+    WHERE COALESCE(v.status,'') <> 'cancelled' AND ${serviceSQL} AND COALESCE(v.booked_at, v.date) IS NOT NULL`).all()) {
     const k = people.personKey(v);
     if (!byPerson.has(k)) byPerson.set(k, []);
     byPerson.get(k).push(new Date(v.at).getTime());
