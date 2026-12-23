@@ -43,12 +43,18 @@ const loadGifts = (() => {
     archived.hidden=!inArchive;
     if (inArchive) archived.querySelector('span').textContent=`Архив · ${stamp(current.archivedAt)}. Выдачи и расписание сохранены на эту дату.`;
   }
+  function initialTab(data) {
+    if (isArchived() && data.given.length) return 'given';
+    if (data.booked) return 'appointments';
+    if (data.waiting.length) return 'waiting';
+    return data.issues.length ? 'issues' : 'given';
+  }
   function display(data) {
     const changed=saved?.listId!==data.listId || isArchived()!==Boolean(data.lists.find(l=>l.id===data.listId)?.archivedAt);
     saved=data;
     if (changed) {
       filter.value='';
-      tab=isArchived() && data.given.length?'given':data.booked?'appointments':data.waiting.length?'waiting':'issues';
+      tab=initialTab(data);
       try { sessionStorage.setItem('giftListId',String(data.listId || '')); } catch {}
     }
     draw();
@@ -192,11 +198,11 @@ const loadGifts = (() => {
         html+=`<div class="gf-date"><h2>${day===today?'Сегодня · ':''}${dateLabel(day)}</h2><span>${new Set(items.map(r=>r.id)).size} чел.</span></div>
           <div class="card gf-list">${items.map(row).join('')}</div>`;
       }
-      if (!days.size) html+='<div class="empty">В выбранных филиалах нет записей на сегодня и следующие дни. Клиенты без записи остаются в разделе «Без записи».</div>';
+      if (!days.size) html+='<div class="empty">В выбранных филиалах нет визитов, к которым нужно подготовить подарок.</div>';
     } else {
       const list=lists[tab];
       if (list.length) html+=`<div class="card gf-list">${list.map(row).join('')}</div>`;
-      else html+=`<div class="empty">${tab==='given'?'Пока нет отметок о выдаче подарков.':tab==='issues'?'Все строки сопоставлены.':'У всех найденных клиентов есть запись.'}</div>`;
+      else html+=`<div class="empty">${tab==='given'?'Пока нет отметок о выдаче подарков.':tab==='issues'?'Все строки сопоставлены.':'Нет клиентов без записи, ожидающих подарок.'}</div>`;
     }
     if (body.innerHTML!==html) {
       const focused=document.activeElement?.dataset.gfTab;
@@ -264,7 +270,7 @@ const loadGifts = (() => {
       }
       const result=draft || saved;
       if(!choice) tab='issues';
-      else if(!result.issues.length) tab=result.booked?'appointments':'waiting';
+      else if(!result.issues.length) tab=initialTab(result);
       draw();
       if(choice && result.issues.some(r=>r.index===index)) showError('Карточка изменилась. Выберите клиента заново.');
       else toast((choice?'Клиент выбран':'Выбор отменён')+(draft?' в предпросмотре':''));
@@ -285,8 +291,9 @@ const loadGifts = (() => {
         method:remove?'DELETE':'PUT',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({...reference(),index,id:person.id ?? null,given})
       });
-      draw();
-      toast(remove?'Удалено из списка подарков':given?'Подарок выдан':'Отметка о выдаче снята');
+      if (!remove && !saved[tab].length) tab=given?'given':initialTab(saved);
+      draw(!remove);
+      toast(remove?'Удалено из списка подарков':given?'Подарок выдан · клиент в разделе «Подарили»':'Отметка о выдаче снята');
     } catch(e) {
       showError(e.message);
       if([404,409].includes(e.status)) { lock(false); await load(); }
@@ -390,7 +397,7 @@ const loadGifts = (() => {
     sample.textContent=sheet.innerHTML=$('#gfFileName').textContent='';
     for(const input of Object.values(columns)) input.innerHTML='';
     filter.value='';
-    tab=saved.booked?'appointments':saved.waiting.length?'waiting':'issues'; draw();
+    tab=initialTab(saved); draw();
   }
   $('#gfCancel').onclick=()=>{ closeImport(); load(); };
   const send=(path,method,rows)=>api(path,{method,headers:{'Content-Type':'application/json'},
@@ -411,7 +418,7 @@ const loadGifts = (() => {
     try {
       previewRows=rows();
       draft=await send('/api/gifts/preview','POST',previewRows);
-      tab=draft.booked?'appointments':draft.waiting.length?'waiting':'issues';
+      tab=initialTab(draft);
       updateSave();
       draw();
     } catch(e) { showError(e.message); }

@@ -56,16 +56,13 @@ test('Сверка по человеку, время Петербурга, не�
 });
 test('После начала и завершения визита получатель остаётся до конца дня, затем виден без записи',()=>{
   const rows=validateRows([{name:'Анна',choice:{id:1,phone:'79123456789'},gift:'Крем'}]);
-  rows[0].givenAt='2030-01-01T10:00:00.000Z';
-  rows[0].givenKey='p:9123456789';
   const before=JSON.stringify(rows);
   const at=time=>{
     const d=schedule(db,rows,new Date(time));
     assert.equal(d.total,1);
     assert.equal(d.booked+d.waiting.length,1);
-    assert.equal(d.given.length,1);
-    assert.equal(d.given[0].givenAt,rows[0].givenAt);
-    assert.deepEqual(d.given[0].manual,[{index:0,name:'Анна'}]);
+    assert.equal(d.given.length,0);
+    assert.deepEqual((d.appointments[0] || d.waiting[0]).manual,[{index:0,name:'Анна'}]);
     assert.equal(JSON.stringify(rows),before);
     return d;
   };
@@ -86,6 +83,33 @@ test('После начала и завершения визита получа�
     db.exec("INSERT INTO visits(client_id,date,branch,status,kind) VALUES(2,'2030-01-06T09:00:00Z','Мытнинская','upcoming','visit')");
     assert.equal(at('2030-01-04T10:00:00Z').appointments[0].day,'2030-01-06');
   } finally { db.exec('ROLLBACK TO gift_day; RELEASE gift_day'); }
+});
+test('Два визита: без выдачи остаётся следующий, затем «Без записи», с выдачей только «Подарили»',()=>{
+  const rows=validateRows([{name:'Анна',choice:{id:1,phone:'79123456789'}}]);
+  const at=time=>schedule(db,rows,new Date(time+'+03:00'));
+  db.exec('SAVEPOINT gift_pair');
+  try {
+    db.exec(`INSERT INTO visits(client_id,date,branch,status,kind) VALUES
+      (1,'2030-12-24T11:00:00.000Z','Басков','completed','visit'),
+      (2,'2030-12-26T08:00:00.000Z','Мытнинская','upcoming','visit')`);
+    assert.deepEqual(at('2030-12-24T15:00').appointments.map(a=>a.day),['2030-12-24','2030-12-26']);
+    assert.deepEqual(at('2030-12-25T00:00').appointments.map(a=>a.day),['2030-12-26']);
+    db.exec("UPDATE visits SET status='completed' WHERE client_id=2 AND date='2030-12-26T08:00:00.000Z'");
+    assert.equal(at('2030-12-26T23:59').appointments[0].attended,true);
+    assert.deepEqual(at('2030-12-27T00:00').waiting.map(r=>r.id),[1]);
+    rows[0].givenAt='2030-12-24T12:00:00.000Z';
+    rows[0].givenKey='p:9123456789';
+    db.exec("INSERT INTO visits(client_id,date,branch,status,kind) VALUES(2,'2030-12-29T08:00:00.000Z','Мытнинская','upcoming','visit')");
+    for (const day of [24,25,26,27,30]) {
+      const d=at('2030-12-'+day+'T15:00');
+      assert.equal(d.total,1);
+      assert.equal(d.booked,0);
+      assert.deepEqual(d.appointments,[]);
+      assert.deepEqual(d.waiting,[]);
+      assert.deepEqual(d.given.map(r=>r.id),[1]);
+      assert.deepEqual(d.given[0].manual,[{index:0,name:'Анна'}]);
+    }
+  } finally { db.exec('ROLLBACK TO gift_pair; RELEASE gift_pair'); }
 });
 test('Пометки и неоднозначные ФИО в двух салонах',()=>{
   db.exec(`INSERT INTO clients(id,name,phone,branch) VALUES
@@ -184,13 +208,18 @@ test('Одна выдача на все визиты и филиалы, отме
   const marked=await call('PUT','/given',give);
   assert.equal(marked.given.length,1);
   assert.ok(marked.given[0].givenAt);
-  assert.ok(marked.appointments.every(a=>a.givenAt===marked.given[0].givenAt));
-  assert.equal((await call()).given.length,1);
+  assert.equal(marked.booked,0);
+  assert.deepEqual(marked.appointments,[]);
+  assert.deepEqual(marked.waiting,[]);
+  const refreshed=await call();
+  assert.deepEqual(refreshed.given,marked.given);
+  assert.deepEqual(refreshed.appointments,[]);
   await call('DELETE','/recipient',give,409);
   await call('PUT','/given',give,409);
   const undo=await call('PUT','/given',{...give,revision:marked.revision,given:false});
   assert.equal(undo.given.length,0);
-  assert.ok(undo.appointments.every(a=>!a.givenAt));
+  assert.deepEqual(undo.appointments,list.appointments);
+  assert.equal(undo.booked,1);
   const review=await call('PUT','/given',{revision:undo.revision,index:2,id:null,given:true});
   assert.equal(review.given[0].name,'Вера Иванова');
   const remaining=await call('DELETE','/recipient',{revision:review.revision,index:0,id:1});
@@ -226,7 +255,9 @@ test('Новый файл переносит отметки по клиенту,
   const saved=await call('PUT','',{...next,expectedGiven:preview.given.length});
   assert.deepEqual(saved.given,preview.given);
   assert.deepEqual((await call()).given,saved.given);
-  assert.deepEqual(saved.appointments[0].gifts,['Крем']);
+  assert.deepEqual(saved.appointments,[]);
+  assert.deepEqual(saved.waiting,[]);
+  assert.deepEqual(saved.given.find(p=>p.id===1).gifts,['Крем']);
   const undo=await call('PUT','/choice',{revision:saved.revision,index:1,choice:null});
   assert.equal(undo.given.length,2);
   assert.ok(undo.issues[0].givenAt);
@@ -259,7 +290,7 @@ test('Списки независимы, архив хранит снимок, �
   const ref=({listId,revision})=>({listId,revision});
   const read=list=>call('GET','?listId='+list.listId);
   const create=name=>call('POST','/lists',{name});
-  const rows=[{phone:'89123456789',gift:'Сертификат'}];
+  const rows=[{phone:'89123456789',gift:'Сертификат'},{name:'Ольга Морозова'}];
   const fill=list=>call('PUT','',{...ref(list),rows});
   let a=await fill(await create('Новый год 2027'));
   let b=await create('  8   Марта  ');
@@ -269,12 +300,14 @@ test('Списки независимы, архив хранит снимок, �
   await call('PUT','/lists',{...ref(b),name:'Новый год 2027'},400);
   await call('PUT','',{...ref(b),revision:a.revision,rows},409);
   await call('PUT','',{revision:a.revision,rows},400);
-  const give={index:0,id:1,given:true};
+  const give={index:1,id:5,given:true};
   a=await call('PUT','/given',{...ref(a),...give});
   assert.equal(a.given.length,1);
+  assert.deepEqual(a.waiting,[]);
   assert.equal((await call('POST','/preview',{...ref(b),rows})).given.length,0);
   b=await fill(b);
   assert.equal(b.given.length,0);
+  assert.deepEqual(b.waiting.map(r=>r.id),[5]);
   const renamed=await call('PUT','/lists',{...ref(b),name:'VIP-клиенты'});
   assert.equal(renamed.lists.find(l=>l.id===b.listId).name,'VIP-клиенты');
   await call('DELETE','/lists',ref(b),409);

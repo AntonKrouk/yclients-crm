@@ -115,6 +115,9 @@ function matchRecipients(db, rows, {previous=[],input=[],lookup}={}) {
 
 function schedule(db, rows, now = new Date(), options) {
   const {result,recipients}=matchRecipients(db,rows,options);
+  // Выдача закрывает все визиты человека в этом списке, в том числе в другом салоне.
+  // В исходных строках и в result.given получатель остаётся.
+  for (const [key,person] of recipients) if (person.givenAt) recipients.delete(key);
   if (!recipients.size) return result;
   // Расписание определяет только раздел показа. Оставляем весь текущий день
   // по Москве, даже если время начала прошло или визит уже закрыли в YCLIENTS.
