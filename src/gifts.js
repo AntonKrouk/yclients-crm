@@ -89,7 +89,7 @@ function matchRecipients(db, rows, {previous=[],input=[],lookup}={}) {
     result.stats[method]++;
     const key = client.key;
     if (!recipients.has(key)) {
-      recipients.set(key,{index,id:client.id, name:client.name || row.name || 'Без имени', phone:client.phone,
+      recipients.set(key,{index,key,id:client.id, name:client.name || row.name || 'Без имени', phone:client.phone,
         gifts:[], byName:!row.phone, sourceName:row.name, sourceNames:[], indices:[], visits:0,method,manual:[]});
       if (issued.has(key)) {
         row.givenAt=issued.get(key);
@@ -228,12 +228,25 @@ function registerGifts(app, db) {
   function store(req, action) {
     const current=checkedList(req);
     if (current.archived_at) invalid('Список в архиве. Сначала восстановите его.',409);
-    const {index,choice,rows:input,given,id}=req.body || {};
+    const {index,choice,rows:input,given,id,phone}=req.body;
     const previous=JSON.parse(current.entries);
     const importing=action==='preview' || action==='replace';
     const rows=importing ? validateRows(input) : previous;
     const options=importing ? {previous,input} : {};
-    if (!importing) {
+    if (action==='add') {
+      if (!Number.isSafeInteger(id) || id<1 || typeof phone!=='string') invalid('Выберите клиента из результатов поиска.');
+      if (rows.length>=3000) invalid('В списке уже 3 000 строк. Выберите другой список.');
+      options.lookup=directory(db);
+      const card=options.lookup.cards.get(id);
+      const digits=normPhone(card?.phone);
+      if (!card || digits!==normPhone(phone)) invalid('Карточка изменилась. Найдите клиента заново.',409);
+      const {recipients}=matchRecipients(db,rows,options);
+      if (recipients.has(card.key) || rows.some(r=>r.givenKey===card.key)) invalid('Клиент уже есть в этом списке.',409);
+      // Для карточки без номера сохраняем явный выбор, чтобы не привязать подарок к тёзке.
+      const row=isRealPhone(digits) ? {phone:digits.slice(-10)} :
+        {name:card.name?.trim().slice(0,180) || 'Без имени',choice:{id,phone:card.phone || ''}};
+      rows.push(validateRows([row])[0]);
+    } else if (!importing) {
       if (!Number.isInteger(index) || !rows[index]) invalid('Проверьте строку списка.');
       if (action==='choice') {
         if (choice===undefined) invalid('Выберите карточку клиента.');
@@ -267,7 +280,7 @@ function registerGifts(app, db) {
     }
     if (result.issues.some(r=>r.choice && (importing || (action==='choice' && r.index===index)))) invalid('Карточка изменилась. Выберите клиента заново.',409);
     if (importing && result.issues.length === rows.length) invalid('Ни один клиент не найден. Проверьте столбцы.');
-    const revision = crypto.randomUUID(), savedAt = importing ? new Date().toISOString() : current.saved_at;
+    const revision = crypto.randomUUID(), savedAt = importing || action==='add' ? new Date().toISOString() : current.saved_at;
     if (!save.run(revision,savedAt,JSON.stringify(rows),current.id,current.revision).changes) conflict();
     return view(current.id,result);
   }
@@ -275,6 +288,7 @@ function registerGifts(app, db) {
   app.put('/api/gifts',handle(req=>store(req,'replace')));
   app.put('/api/gifts/choice',handle(req=>store(req,'choice')));
   app.put('/api/gifts/given',handle(req=>store(req,'given')));
+  app.post('/api/gifts/recipient',handle(req=>store(req,'add')));
   app.delete('/api/gifts/recipient',handle(req=>store(req,'remove')));
 }
 module.exports = { schedule, validateRows, registerGifts };

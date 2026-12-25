@@ -6,14 +6,14 @@ const loadGifts = (() => {
   const sheet=$('#gfSheet'), start=$('#gfStart'), save=$('#gfSave'), preview=$('#gfPreview');
   const hint=$('#gfHint'), error=$('#gfError'), sample=$('#gfSample');
   const picker=$('#gfPicker'), search=$('#gfSearch'), options=$('#gfOptions');
-  const filter=$('#gfFilter');
+  const filter=$('#gfFilter'), add=$('#gfAdd'), addSearch=$('#gfAddSearch'), addResults=$('#gfAddResults');
   const bar=$('#gfListBar'), select=$('#gfList'), archive=$('#gfArchive'), archived=$('#gfArchived');
   const dialog=$('#gfListDialog'), listName=$('#gfListName'), listError=$('#gfListError');
   const selected=()=>saved?.lists.find(list=>list.id===saved.listId);
   const reference=()=>({listId:saved.listId,revision:saved.revision});
   const isArchived=()=>Boolean(selected()?.archivedAt);
   let creating=false;
-  let picking=null, searchId=0, searchTimer, choices=[];
+  let picking=null;
   let saved=null, book=null, draft=null, previewRows=null, tab='appointments', generation=0, busy=false;
   const dateLabel = day => new Date(day+'T12:00:00+03:00').toLocaleDateString('ru-RU',{
     weekday:'long',day:'numeric',month:'long', timeZone:'Europe/Moscow'
@@ -23,6 +23,7 @@ const loadGifts = (() => {
   function lock(value) {
     busy=value;
     upload.disabled=value || !selected() || isArchived();
+    addSearch.disabled=value;
     for (const el of document.querySelectorAll('#gfListBar button,#gfList,#gfRestore')) el.disabled=value || !!book;
     for (const el of dialog.querySelectorAll('button,input')) el.disabled=value;
     for(const input of panel.querySelectorAll('button,select,input')) input.disabled=value;
@@ -53,6 +54,7 @@ const loadGifts = (() => {
     const changed=saved?.listId!==data.listId || isArchived()!==Boolean(data.lists.find(l=>l.id===data.listId)?.archivedAt);
     saved=data;
     if (changed) {
+      resetAdd();
       filter.value='';
       tab=initialTab(data);
       try { sessionStorage.setItem('giftListId',String(data.listId || '')); } catch {}
@@ -155,6 +157,8 @@ const loadGifts = (() => {
     if (!d) return;
     drawLists();
     upload.textContent=uploadLabel();
+    add.hidden=!selected() || isArchived() || !!book;
+    if (add.hidden) resetAdd();
     filter.hidden=!d.total;
     if (!d.total) filter.value='';
     $('#gfSubtitle').textContent=draft?'Предпросмотр · список ещё не сохранён':
@@ -162,11 +166,11 @@ const loadGifts = (() => {
     if (!d.total) {
       if (!selected() || isArchived()) {
         body.innerHTML=isArchived()?'<div class="card gf-empty">В архивном списке нет клиентов.</div>':
-          '<div class="card gf-empty"><h2>Создайте первый список</h2><p>Нажмите «+ Новый список», укажите название и загрузите Excel. У каждого списка свои получатели и отметки о выдаче.</p></div>';
+          '<div class="card gf-empty"><h2>Создайте первый список</h2><p>Нажмите «+ Новый список», укажите название и добавьте клиентов из CRM или загрузите Excel.</p></div>';
         return;
       }
       body.innerHTML=`<div class="card gf-empty"><h2>Кому подготовить подарок?</h2>
-      <p>Загрузите файл Excel (.xlsx) с телефонами клиентов. Можно добавить ФИО и подарок. Если телефона нет, CRM сверит ФИО без учёта порядка слов и служебных пометок. В разделе «Проверить» можно выбрать карточку вручную.</p>
+      <p>Добавьте клиентов по имени или телефону из CRM или загрузите список из Excel. В разделе «Проверить» можно уточнить совпадения из файла.</p>
       <p>CRM покажет дату, время и салон каждого визита. После синхронизации с YCLIENTS переносы и отмены учтутся автоматически.</p></div>`;
       return;
     }
@@ -210,13 +214,92 @@ const loadGifts = (() => {
       if(focused) body.querySelector('[data-gf-tab="'+focused+'"]')?.focus({preventScroll:true});
     }
   }
-  function renderChoices(list) {
-    choices=list;
-    options.innerHTML=list.map((c,i)=>`<button class="btn" type="button" data-option="${i}">
-      <b>${esc(c.name || 'Без имени')}</b>
-      <small>${esc(c.phone || 'Нет телефона')} · ${esc(c.branches?.join(', ') || c.branch || 'Филиал не указан')} · № ${c.id}</small>
-    </button>`).join('') || (search.value.trim() ? 'Клиенты не найдены' : 'Введите фамилию или телефон для поиска.');
+  function clientSearch(field,results,selectCard,initial) {
+    let timer, requestId=0, cards=[];
+    const adding=field===addSearch;
+    function render(list) {
+      cards=list;
+      const members=new Map();
+      if (adding) {
+        for (const person of [...saved.appointments,...saved.waiting,...saved.given]) {
+          members.set(person.key || person.givenKey,person.givenAt?'Подарили':'В списке');
+        }
+      }
+      results.innerHTML=list.map((c,i)=>{
+        const state=members.get(c.key);
+        return `<button class="btn" type="button" data-option="${i}" ${state?'disabled':''}>
+          <span><b>${esc(c.name || 'Без имени')}</b>
+          <small>${esc(c.phone || 'Нет телефона')} · ${esc(c.branches?.join(', ') || c.branch || 'Филиал не указан')} · № ${c.id}</small></span>
+          ${adding?`<span class="gf-action">${state || '+ Добавить'}</span>`:''}
+        </button>`;
+      }).join('') || (field.value.trim() ? 'Клиенты не найдены' : 'Введите фамилию или телефон для поиска.');
+    }
+    function reset() {
+      clearTimeout(timer);
+      requestId++;
+      cards=[];
+      field.value=results.textContent='';
+      results.hidden=adding;
+    }
+    field.oninput=()=>{
+      clearTimeout(timer);
+      const text=field.value.trim(), id=++requestId;
+      const q=/^[+\d\s().-]+$/.test(text)?text.replace(/\D/g,'').slice(-10):text;
+      if (!q) return adding ? reset() : render(initial());
+      cards=[];
+      results.hidden=false;
+      if(q.length<2) { results.textContent='Введите хотя бы два символа.'; return; }
+      results.textContent='Ищу…';
+      timer=setTimeout(async()=>{
+        try {
+          const list=await api('/api/client-search?q='+encodeURIComponent(q));
+          if(id===requestId) render(list);
+        } catch(e) { if(id===requestId) results.textContent=e.message; }
+      },250);
+    };
+    results.onclick=e=>{
+      const button=e.target.closest('[data-option]');
+      const card=button && cards[Number(button.dataset.option)];
+      if(card && !button.disabled && !busy) selectCard(card);
+    };
+    return reset;
   }
+  const resetAdd=clientSearch(addSearch,addResults,addRecipient);
+  function closeResults(e) {
+    if (!addResults.hidden && !add.contains(e.target)) resetAdd();
+  }
+  document.addEventListener('pointerdown',closeResults);
+  document.addEventListener('focusin',closeResults);
+  add.onkeydown=e=>{
+    if (e.key==='Escape') {
+      resetAdd();
+      addSearch.focus();
+    }
+  };
+  async function addRecipient(card) {
+    if (book || isArchived() || !selected()) return;
+    generation++; lock(true); showError();
+    resetAdd();
+    try {
+      saved=await api('/api/gifts/recipient',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...reference(),id:card.id,phone:card.phone || ''})});
+      const booked=saved.appointments.filter(r=>r.key===card.key);
+      const elsewhere=booked.length && currentBranch && !booked.some(r=>r.branch===currentBranch);
+      tab=booked.length?'appointments':'waiting';
+      filter.value='';
+      draw();
+      toast(`В списке · ${card.name || card.phone || 'Без имени'}${elsewhere?' · запись в другом филиале':''}`);
+    } catch(e) {
+      if ([404,409].includes(e.status)) { lock(false); await load(); }
+      showError(e.message);
+    } finally { lock(false); }
+  }
+  const candidates=()=>picking?.candidates || [];
+  const resetPicker=clientSearch(search,options,card=>{
+    const index=picking.index;
+    picker.close();
+    applyChoice(index,{id:card.id,phone:card.phone || ''});
+  },candidates);
   function choose(index) {
     picking=(draft || saved).issues.find(item=>item.index===index);
     if(!picking) return;
@@ -224,35 +307,12 @@ const loadGifts = (() => {
     $('#gfPickerName').textContent=picking.name;
     $('#gfPickerHint').textContent='Сверьте телефон и нажмите на нужную карточку. '+
       (draft?'Выбор останется в предпросмотре до сохранения списка.':'Выбор сразу сохранится для обоих салонов.');
-    search.value='';
-    renderChoices(picking.candidates || []);
+    resetPicker();
+    search.oninput();
     picker.showModal();
   }
   $('#gfPickerClose').onclick=()=>picker.close();
-  picker.onclose=()=>{clearTimeout(searchTimer); searchId++; picking=null; choices=[]; options.textContent='';};
-  search.oninput=()=>{
-    clearTimeout(searchTimer);
-    const text=search.value.trim(), id=++searchId;
-    const q=/^[+\d\s().-]+$/.test(text)?text.replace(/\D/g,'').slice(-10):text;
-    if(!q) return renderChoices(picking.candidates || []);
-    choices=[];
-    if(q.length<2) { options.textContent='Введите хотя бы два символа.'; return; }
-    options.textContent='Ищу…';
-    searchTimer=setTimeout(async()=>{
-      try {
-        const list=await api('/api/client-search?q='+encodeURIComponent(q));
-        if(id===searchId) renderChoices(list);
-      } catch(e) { if(id===searchId) options.textContent=e.message; }
-    },250);
-  };
-  options.onclick=e=>{
-    const button=e.target.closest('[data-option]');
-    const card=button && choices[Number(button.dataset.option)];
-    if(!card || !picking || busy) return;
-    const index=picking.index;
-    picker.close();
-    applyChoice(index,{id:card.id,phone:card.phone || ''});
-  };
+  picker.onclose=()=>{resetPicker(); picking=null;};
   async function applyChoice(index,choice) {
     if(busy || (book && !draft)) return;
     generation++; lock(true); showError();

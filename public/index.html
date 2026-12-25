@@ -637,14 +637,20 @@
       </div>
     </div>
     <div id="gfError" role="alert" hidden></div>
-    <input type="search" id="gfFilter" placeholder="Поиск по имени или телефону" aria-label="Поиск по имени или телефону в подарках" autocomplete="off" hidden>
+    <div class="gf-toolbar">
+      <input type="search" id="gfFilter" placeholder="Поиск в списке" aria-label="Поиск по имени или телефону в подарках" autocomplete="off" hidden>
+      <div id="gfAdd" hidden>
+        <input type="search" id="gfAddSearch" placeholder="Добавить из CRM · имя или телефон" aria-label="Найти и добавить клиента из CRM в выбранный список" aria-controls="gfAddResults" autocomplete="off" maxlength="180">
+        <div id="gfAddResults" class="gf-options" aria-live="polite" hidden></div>
+      </div>
+    </div>
     <div id="gfBody" aria-live="polite"></div>
     <dialog id="gfPicker" aria-labelledby="gfPickerTitle">
       <div class="gf-head"><h2 id="gfPickerTitle">Выбрать клиента</h2><button class="btn" id="gfPickerClose">Отмена</button></div>
       <strong id="gfPickerName"></strong>
       <p id="gfPickerHint"></p>
       <input id="gfSearch" type="search" autocomplete="off" placeholder="Фамилия или телефон" aria-label="Найти клиента по фамилии или телефону">
-      <div id="gfOptions" aria-live="polite"></div>
+      <div id="gfOptions" class="gf-options" aria-live="polite"></div>
     </dialog>
   </section>
 

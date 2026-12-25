@@ -953,16 +953,22 @@ app.get('/api/goods-list', (req, res) => {
 
 // Поиск клиента для ручной сборки списка (то же, что в VIP, но с пометкой «уже выбран»
 // решает фронт). Возвращает человека целиком — карточки филиалов склеены.
+db.function('phone_digits', people.normPhone);
 app.get('/api/client-search', (req, res) => {
-  const q = `%${(req.query.q || '').toLowerCase().trim()}%`;
-  if (q === '%%') return res.json([]);
+  const q = typeof req.query.q==='string' ? req.query.q.toLowerCase().trim() : '';
+  if (!q || q.length>180) return res.json([]);
+  const digits = /^[+\d\s().-]+$/.test(q) ? people.normPhone(q).slice(-10) : '';
+  const words = q.replace(/ё/g,'е').split(/\s+/);
+  const condition = digits ? 'instr(phone_digits(phone), ?) > 0' :
+    words.map(()=> "instr(replace(lower_u(name), 'ё', 'е'), ?) > 0").join(' AND ');
   const rows = db.prepare(`
     SELECT id, name, phone, branch, visits_count, last_visit, COALESCE(do_not_call,0) AS do_not_call,
            COALESCE(yc_spent, spent, 0) AS real_spent, COALESCE(discount_pct,0) AS discount
-    FROM clients WHERE lower_u(name) LIKE ? OR phone LIKE ?
-    ORDER BY visits_count DESC LIMIT 200`).all(q, q);
+    FROM clients WHERE ${condition}
+    ORDER BY visits_count DESC LIMIT 200`).all(...(digits ? [digits] : words));
   const out = people.groupByPerson(rows).map(cards => ({
     id: cards[0].id,
+    key: people.personKey(cards[0]),
     ids: cards.map(c => c.id),
     name: cards[0].name,
     phone: cards[0].phone,

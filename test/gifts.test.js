@@ -264,6 +264,33 @@ test('Новый файл переносит отметки по клиенту,
   assert.equal((await call('PUT','/choice',{revision:undo.revision,index:1,choice})).given.length,2);
 });
 
+test('Добавление из CRM сохраняет выдачи и выбор карточек, проверяет дубли и версию списка',async t=>{
+  const call=await giftsApi(t);
+  const add=(list,client,status=200)=>call('POST','/recipient',{revision:list.revision,...client},status);
+  const first={id:1,phone:'79123456789'};
+  const empty=await call();
+  const booked=await add(empty,first);
+  assert.equal(booked.booked,1);
+  assert.equal(booked.appointments[0].id,1);
+  const given=await call('PUT','/given',{revision:booked.revision,index:0,id:1,given:true});
+  await add(given,{id:2,phone:'89123456789'},409);
+  await add(given,{id:5,phone:'79123456789'},409);
+  await add(given,{id:5},400);
+  await add(empty,{id:5,phone:''},409);
+  const added=await add(given,{id:5,phone:''});
+  assert.equal(added.total,2);
+  assert.deepEqual(added.given,given.given);
+  assert.equal(added.waiting[0].id,5);
+  assert.equal((await call()).waiting[0].id,5);
+  await add(added,{id:5,phone:''},409);
+  const next=await add(added,{id:3,phone:'79123456780'});
+  assert.deepEqual(next.waiting.map(r=>r.id),[5,3]);
+  assert.deepEqual(next.given,given.given);
+  assert.deepEqual(next.waiting[0].manual,added.waiting[0].manual);
+  const archived=await call('PUT','/lists',{revision:next.revision,archived:true});
+  await add(archived,{id:6,phone:'79123456111'},409);
+});
+
 test('Перенос прежнего списка сохраняет исходные строки и не повторяется после удаления',()=>{
   const migrate=require('../src/gift-list-schema');
   const legacy=new (require('node:sqlite').DatabaseSync)(':memory:');
